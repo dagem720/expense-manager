@@ -1,8 +1,9 @@
+import calendar
 from datetime import date, timedelta
 
 from django.conf import settings
 from django.db.models import Q, Sum, Count
-from django.db.models.functions import TruncMonth
+from django.db.models.functions import TruncDay, TruncMonth, TruncWeek
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, viewsets
@@ -18,7 +19,7 @@ from core.viewsets import UserScopedModelViewSet
 
 from .filters import ExpenseFilter
 from .models import Category, Expense
-from .serializers import BulkDeleteSerializer, CategorySerializer, ExpenseSerializer
+from .serializers import BulkDeleteSerializer, CategorySerializer, DashboardQuerySerializer, ExpenseSerializer
 
 
 class CategoryViewSet(EnvelopeMixin, mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
@@ -61,37 +62,62 @@ class ExpenseViewSet(UserScopedModelViewSet):
         return Response({"deleted_count": deleted_count})
 
 
+_TRUNC_FOR_GRANULARITY = {"daily": TruncDay, "weekly": TruncWeek, "monthly": TruncMonth}
+_DEFAULT_WINDOW_START = {
+    "daily": lambda today: today - timedelta(days=29),  # last 30 days
+    "weekly": lambda today: today - timedelta(weeks=12),  # last ~12 weeks
+    "monthly": lambda today: _months_ago(today, 5),  # last 6 months
+}
+
+
 class DashboardView(EnvelopeMixin, APIView):
     """
     All figures come from a small, fixed number of aggregate SQL queries
     (aggregate()/annotate()) scoped to the (user, date) index — never by
     pulling every expense row into Python and summing in application code.
 
-    Monetary totals only ever sum expenses in `settings.BASE_CURRENCY` —
-    adding a $10 expense to a €10 expense as if they were the same unit
-    would just be wrong. `other_currency_count` tells the frontend how many
-    expenses were left out of the totals for that reason.
+    Every chart on the frontend is clickable to drill into the whole
+    dashboard: `category`/`currency`/`date_from`/`date_to` query params here
+    narrow every figure at once (see DashboardQuerySerializer). Monetary
+    sums (everything except `expense_count` and `by_currency`, which are
+    inherently currency-safe) only ever total expenses in one currency —
+    `currency` if given, else `settings.BASE_CURRENCY` — since adding a $10
+    expense to a €10 expense as if they were the same unit would be wrong.
+    `other_currency_count` reports how many (already category/date-filtered)
+    expenses were left out of those sums for that reason.
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        all_qs = Expense.objects.filter(user=request.user)
-        base_qs = all_qs.filter(currency=settings.BASE_CURRENCY)
+        query = DashboardQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        filters = query.validated_data
+
         today = timezone.now().date()
         month_start = today.replace(day=1)
         week_start = today - timedelta(days=today.weekday())  # Monday
 
-        other_currency_count = all_qs.exclude(currency=settings.BASE_CURRENCY).count()
+        # category/date_from/date_to/currency all narrow this — the base for
+        # every figure below, monetary or not.
+        scoped_qs = Expense.objects.filter(user=request.user)
+        if "category" in filters:
+            scoped_qs = scoped_qs.filter(category_id=filters["category"])
+        if "date_from" in filters:
+            scoped_qs = scoped_qs.filter(date__gte=filters["date_from"])
+        if "date_to" in filters:
+            scoped_qs = scoped_qs.filter(date__lte=filters["date_to"])
+        if "currency" in filters:
+            scoped_qs = scoped_qs.filter(currency=filters["currency"])
 
-        # Count is currency-agnostic (unlike every other figure here), so it
-        # covers every expense, not just base-currency ones.
-        total_count = all_qs.count()
-        total_amount = base_qs.aggregate(total_amount=Sum("amount"))["total_amount"] or 0
-        monthly_total = (
-            base_qs.filter(date__gte=month_start).aggregate(amount=Sum("amount"))["amount"] or 0
-        )
-        weekly_total = base_qs.filter(date__gte=week_start).aggregate(amount=Sum("amount"))["amount"] or 0
+        reporting_currency = filters.get("currency", settings.BASE_CURRENCY)
+        money_qs = scoped_qs.filter(currency=reporting_currency)
+        other_currency_count = scoped_qs.exclude(currency=reporting_currency).count()
+
+        expense_count = scoped_qs.count()
+        total_amount = money_qs.aggregate(v=Sum("amount"))["v"] or 0
+        monthly_total = money_qs.filter(date__gte=month_start).aggregate(v=Sum("amount"))["v"] or 0
+        weekly_total = money_qs.filter(date__gte=week_start).aggregate(v=Sum("amount"))["v"] or 0
 
         by_category = [
             {
@@ -100,7 +126,7 @@ class DashboardView(EnvelopeMixin, APIView):
                 "total": row["total"],
                 "count": row["count"],
             }
-            for row in base_qs.values("category_id", "category__name")
+            for row in money_qs.values("category_id", "category__name")
             .annotate(total=Sum("amount"), count=Count("id"))
             .order_by("-total")
         ]
@@ -109,30 +135,42 @@ class DashboardView(EnvelopeMixin, APIView):
         top_category = by_category[0] if by_category else None
         frequent_category = max(by_category, key=lambda row: row["count"]) if by_category else None
 
+        # Grouped BY currency (never summed across), so this is safe to
+        # compute from scoped_qs even when it spans multiple currencies.
+        by_currency = [
+            {"currency": row["currency"], "total": row["total"], "count": row["count"]}
+            for row in scoped_qs.values("currency").annotate(total=Sum("amount"), count=Count("id")).order_by("-total")
+        ]
+
         biggest_expense = (
-            base_qs.select_related("category")
+            money_qs.select_related("category")
             .order_by("-amount")
             .values("id", "amount", "description", "category__name", "date")
             .first()
         )
 
-        monthly_trend = list(
-            base_qs.filter(date__gte=_months_ago(today, 5))
-            .annotate(month=TruncMonth("date"))
-            .values("month")
+        granularity = filters["granularity"]
+        trend_start = filters.get("date_from") or _DEFAULT_WINDOW_START[granularity](today)
+        trend_end = filters.get("date_to") or today
+        trunc = _TRUNC_FOR_GRANULARITY[granularity]
+        trend = list(
+            money_qs.filter(date__gte=trend_start, date__lte=trend_end)
+            .annotate(period=trunc("date"))
+            .values("period")
             .annotate(total=Sum("amount"))
-            .order_by("month")
+            .order_by("period")
         )
 
         return Response(
             {
-                "base_currency": settings.BASE_CURRENCY,
+                "base_currency": reporting_currency,
                 "other_currency_count": other_currency_count,
                 "total_expenses": total_amount,
-                "expense_count": total_count,
+                "expense_count": expense_count,
                 "monthly_expenses": monthly_total,
                 "weekly_expenses": weekly_total,
                 "by_category": by_category,
+                "by_currency": by_currency,
                 "top_category": top_category,
                 "frequent_category": frequent_category,
                 "biggest_expense": (
@@ -146,9 +184,17 @@ class DashboardView(EnvelopeMixin, APIView):
                     if biggest_expense
                     else None
                 ),
-                "monthly_trend": [
-                    {"month": row["month"].isoformat(), "total": row["total"]} for row in monthly_trend
-                ],
+                "trend": {
+                    "granularity": granularity,
+                    "points": [
+                        {
+                            "period": row["period"].isoformat(),
+                            "period_end": _period_end(row["period"], granularity).isoformat(),
+                            "total": row["total"],
+                        }
+                        for row in trend
+                    ],
+                },
             }
         )
 
@@ -158,3 +204,12 @@ def _months_ago(today: date, n: int) -> date:
     year = today.year + month_index // 12
     month = month_index % 12 + 1
     return date(year, month, 1)
+
+
+def _period_end(period_start: date, granularity: str) -> date:
+    if granularity == "daily":
+        return period_start
+    if granularity == "weekly":
+        return period_start + timedelta(days=6)
+    last_day = calendar.monthrange(period_start.year, period_start.month)[1]
+    return period_start.replace(day=last_day)

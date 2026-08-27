@@ -38,12 +38,26 @@ export interface CategorySummary {
   count: number;
 }
 
+export interface CurrencySummary {
+  currency: string;
+  total: string;
+  count: number;
+}
+
 export interface BiggestExpense {
   id: number;
   amount: string;
   description: string;
   category_name: string;
   date: string;
+}
+
+export type TrendGranularity = "daily" | "weekly" | "monthly";
+
+export interface TrendPoint {
+  period: string;
+  period_end: string;
+  total: string;
 }
 
 export interface DashboardStats {
@@ -54,10 +68,19 @@ export interface DashboardStats {
   monthly_expenses: string;
   weekly_expenses: string;
   by_category: CategorySummary[];
+  by_currency: CurrencySummary[];
   top_category: CategorySummary | null;
   frequent_category: CategorySummary | null;
   biggest_expense: BiggestExpense | null;
-  monthly_trend: { month: string; total: string }[];
+  trend: { granularity: TrendGranularity; points: TrendPoint[] };
+}
+
+export interface DashboardFilters {
+  category?: number;
+  currency?: string;
+  date_from?: string;
+  date_to?: string;
+  granularity: TrendGranularity;
 }
 
 export interface ApiFieldErrors {

@@ -93,6 +93,127 @@ def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
     assert response.status_code == 200
     assert data["expense_count"] == 0
     assert data["by_category"] == []
+    assert data["by_currency"] == []
     assert data["top_category"] is None
     assert data["frequent_category"] is None
     assert data["biggest_expense"] is None
+    assert data["trend"]["points"] == []
+
+
+def test_dashboard_by_currency_breakdown(auth_client, food_category):
+    client, user = auth_client()
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", currency="USD", date=date(2026, 8, 1))
+    Expense.objects.create(user=user, category=food_category, amount="20.00", currency="USD", date=date(2026, 8, 2))
+    Expense.objects.create(user=user, category=food_category, amount="5.00", currency="EUR", date=date(2026, 8, 3))
+
+    response = client.get("/api/dashboard")
+    by_currency = {row["currency"]: row for row in response.json()["data"]["by_currency"]}
+
+    assert Decimal(by_currency["USD"]["total"]) == Decimal("30.00")
+    assert by_currency["USD"]["count"] == 2
+    assert Decimal(by_currency["EUR"]["total"]) == Decimal("5.00")
+    assert by_currency["EUR"]["count"] == 1
+
+
+def test_dashboard_category_filter_narrows_everything(auth_client, food_category):
+    client, user = auth_client()
+    travel = Category.objects.get(name="Travel")
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", date=date(2026, 8, 1))
+    Expense.objects.create(user=user, category=travel, amount="200.00", date=date(2026, 8, 2))
+
+    response = client.get("/api/dashboard", {"category": food_category.id})
+    data = response.json()["data"]
+
+    assert data["expense_count"] == 1
+    assert Decimal(data["total_expenses"]) == Decimal("10.00")
+    assert [row["category_name"] for row in data["by_category"]] == ["Food"]
+
+
+def test_dashboard_currency_filter_becomes_the_reporting_currency(auth_client, food_category):
+    client, user = auth_client()
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", currency="USD", date=date(2026, 8, 1))
+    Expense.objects.create(user=user, category=food_category, amount="9000.00", currency="EUR", date=date(2026, 8, 2))
+
+    response = client.get("/api/dashboard", {"currency": "EUR"})
+    data = response.json()["data"]
+
+    assert data["base_currency"] == "EUR"
+    assert Decimal(data["total_expenses"]) == Decimal("9000.00")
+    assert data["expense_count"] == 1  # currency is a real filter, not just a reporting choice
+    assert data["other_currency_count"] == 0  # nothing left over once already filtered to one currency
+
+
+def test_dashboard_rejects_unknown_currency_filter(auth_client):
+    client, _user = auth_client()
+    response = client.get("/api/dashboard", {"currency": "XXX"})
+    assert response.status_code == 400
+
+
+def test_dashboard_date_range_filter(auth_client, food_category):
+    client, user = auth_client()
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", date=date(2026, 8, 5))
+    Expense.objects.create(user=user, category=food_category, amount="20.00", date=date(2026, 8, 15))
+    Expense.objects.create(user=user, category=food_category, amount="30.00", date=date(2026, 9, 1))
+
+    response = client.get("/api/dashboard", {"date_from": "2026-08-01", "date_to": "2026-08-31"})
+    data = response.json()["data"]
+
+    assert data["expense_count"] == 2
+    assert Decimal(data["total_expenses"]) == Decimal("30.00")
+
+
+def test_dashboard_trend_granularity_daily_and_weekly(auth_client, food_category, monkeypatch):
+    client, user = auth_client()
+
+    today = date(2026, 8, 27)
+
+    class FrozenTimezone:
+        @staticmethod
+        def now():
+            from datetime import datetime, timezone as dt_timezone
+
+            return datetime(today.year, today.month, today.day, tzinfo=dt_timezone.utc)
+
+    import expenses.views as views_module
+
+    monkeypatch.setattr(views_module, "timezone", FrozenTimezone)
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", date=date(2026, 8, 27))
+    Expense.objects.create(user=user, category=food_category, amount="5.00", date=date(2026, 8, 27))
+    Expense.objects.create(user=user, category=food_category, amount="20.00", date=date(2026, 8, 20))
+
+    daily = client.get("/api/dashboard", {"granularity": "daily"}).json()["data"]["trend"]
+    assert daily["granularity"] == "daily"
+    points_by_day = {p["period"]: p for p in daily["points"]}
+    assert Decimal(points_by_day["2026-08-27"]["total"]) == Decimal("15.00")
+    assert points_by_day["2026-08-27"]["period_end"] == "2026-08-27"
+
+    weekly = client.get("/api/dashboard", {"granularity": "weekly"}).json()["data"]["trend"]
+    assert weekly["granularity"] == "weekly"
+    assert len(weekly["points"]) >= 1
+    week_point = weekly["points"][-1]
+    # a week bucket always spans exactly 6 days from its start
+    from datetime import date as _date
+
+    assert (_date.fromisoformat(week_point["period_end"]) - _date.fromisoformat(week_point["period"])).days == 6
+
+
+def test_dashboard_trend_window_follows_explicit_date_filter(auth_client, food_category):
+    client, user = auth_client()
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", date=date(2026, 8, 5))
+    Expense.objects.create(user=user, category=food_category, amount="999.00", date=date(2026, 1, 1))
+
+    response = client.get(
+        "/api/dashboard", {"date_from": "2026-08-01", "date_to": "2026-08-31", "granularity": "monthly"}
+    )
+    points = response.json()["data"]["trend"]["points"]
+
+    # the January expense must not sneak into a trend window explicitly
+    # constrained to August
+    assert len(points) == 1
+    assert Decimal(points[0]["total"]) == Decimal("10.00")

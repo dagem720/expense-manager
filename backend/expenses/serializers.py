@@ -4,7 +4,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Category, Expense
+from .models import CURRENCY_CODES, Category, Expense
 
 
 class CategorySerializer(serializers.ModelSerializer):
@@ -58,3 +58,15 @@ class BulkDeleteSerializer(serializers.Serializer):
     ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=500
     )
+
+
+class DashboardQuerySerializer(serializers.Serializer):
+    """Every dashboard figure can be drilled into by clicking a chart
+    segment on the frontend, which re-requests /api/dashboard with these
+    as query params — so the same filtering applies everywhere at once."""
+
+    category = serializers.IntegerField(required=False, min_value=1)
+    currency = serializers.ChoiceField(choices=CURRENCY_CODES, required=False)
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+    granularity = serializers.ChoiceField(choices=["daily", "weekly", "monthly"], required=False, default="monthly")
