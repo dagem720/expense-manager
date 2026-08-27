@@ -77,7 +77,12 @@ Every request gets an `X-Request-ID` — generated once in the browser's `lib/ap
 - The dashboard is a **fixed handful of `aggregate()`/`annotate()` queries** (totals, monthly breakdown via `TruncMonth`, per-category sums) — never a Python-side loop over raw rows.
 - `select_related('category')` on the expense list/detail views to avoid N+1 queries.
 - List endpoints are paginated (`LimitOffsetPagination`, capped at 100) — no endpoint can return an unbounded result set.
-- Search/filter/sort go through `django-filter` and DRF's `SearchFilter`/`OrderingFilter` with explicit field allow-lists, so a client can't sort by an arbitrary column.
+- Search/filter/sort go through `django-filter` and DRF's `SearchFilter`/`OrderingFilter` with explicit field allow-lists, so a client can't sort by an arbitrary column — including sorting by category name (`core/filters.py: AliasingOrderingFilter` maps the client-facing `ordering=category` to the real `category__name` lookup).
+- Bulk delete (`POST /api/expenses/bulk-delete`) runs as one `queryset.filter(id__in=...).delete()` against the caller's own already-scoped queryset — one query, and it's structurally impossible to delete another user's row no matter what ids are sent.
+
+## Multi-currency
+
+Each expense carries its own currency (`Expense.currency`, one of 15 common ISO codes) — shown with its own symbol everywhere in the expense list. Dashboard totals (This month, This week, Top category, Biggest expense, …) only ever sum expenses in `settings.BASE_CURRENCY` (`USD` by default) — summing a $10 expense and a €10 expense as if they were the same unit would just be wrong. Expenses in other currencies still show up fully in the list and are individually editable; they're excluded only from the summed totals, and the dashboard shows a transparent "N expenses in other currencies aren't included" note whenever that applies rather than silently blending numbers.
 
 ## Security
 
@@ -94,7 +99,7 @@ Every request gets an `X-Request-ID` — generated once in the browser's `lib/ap
 docker compose exec backend python -m pytest
 ```
 
-35 tests cover: registration/login/logout/refresh/change-password cookie flows, the full register → OTP → verify-email → login loop (including wrong/expired/reused codes and resend), forgot/reset-password, strong-password rejection, that a user genuinely cannot list/read/update/delete another user's expenses (404, not just a UI hide), required-field and business-rule validation (positive amount, non-future date), dashboard aggregate correctness against hand-computed totals (including the newer week/top-category/frequent-category/biggest-expense fields), search/filter/sort, and the CSRF protection itself (a forged cookie-only write is rejected; a `Bearer`-header write is not subject to CSRF; a correctly-tokened cookie write succeeds).
+42 tests cover: registration/login/logout/refresh/change-password cookie flows, the full register → OTP → verify-email → login loop (including wrong/expired/reused codes and resend), forgot/reset-password, strong-password rejection, that a user genuinely cannot list/read/update/delete another user's expenses (404, not just a UI hide) — including bulk-delete silently ignoring ids that aren't theirs, required-field and business-rule validation (positive amount, non-future date, valid currency), dashboard aggregate correctness against hand-computed totals (including base-currency scoping and the week/top-category/frequent-category/biggest-expense fields), search/filter/sort (including the category-name alias and that an unrecognized field is ignored rather than erroring), and the CSRF protection itself (a forged cookie-only write is rejected; a `Bearer`-header write is not subject to CSRF; a correctly-tokened cookie write succeeds).
 
 ## Known limitations / follow-ups
 
