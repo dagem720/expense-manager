@@ -16,11 +16,27 @@ services:
       timeout: 5s
       retries: 10
 
+  # Backs the Django cache, which in turn backs DRF's rate throttles (see
+  # REDIS_URL in backend/config/settings.py). Present even in this
+  # single-replica dev stack so `docker compose up --scale backend=N`
+  # behaves the same way production does — throttle counters shared across
+  # every backend process instead of each one counting independently.
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   backend:
     build: ./backend
     env_file: .env
     environment:
       POSTGRES_HOST: db
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - ./backend:/app
     ports:
@@ -28,6 +44,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
 
   frontend:
     build: ./frontend
@@ -42,6 +67,14 @@ services:
       - "3000:3000"
     depends_on:
       - backend
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
 
 volumes:
   postgres_data:
+  redis_data:

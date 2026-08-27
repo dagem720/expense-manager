@@ -52,6 +52,10 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Near the top so it compresses the final response body on the way out —
+    # cuts payload size (and therefore transfer time) for the JSON responses
+    # every endpoint here returns, with no per-view code change needed.
+    "django.middleware.gzip.GZipMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -94,9 +98,38 @@ DATABASES = {
         "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "expense_manager"),
         "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
         "PORT": os.environ.get("POSTGRES_PORT", "5432"),
-        "CONN_MAX_AGE": 60,
+        # Reuses one connection across requests within a worker instead of
+        # a fresh TCP+auth handshake every time — configurable so it can be
+        # set to 0 behind a connection pooler (e.g. PgBouncer in transaction
+        # mode, which expects short-lived connections it manages itself)
+        # once replica count × workers gets large enough to threaten
+        # Postgres's own max_connections.
+        "CONN_MAX_AGE": int(os.environ.get("POSTGRES_CONN_MAX_AGE", "60")),
     }
 }
+
+# ---------------------------------------------------------------------------
+# Cache — also backs DRF's rate throttles (see REST_FRAMEWORK below). Redis
+# when REDIS_URL is set (any real multi-worker/multi-replica deployment),
+# so throttle counters are shared across every process instead of each
+# gunicorn worker/container enforcing its own independent limit — a plain
+# per-process LocMemCache silently multiplies the effective rate limit by
+# worker count once you scale past one process, which defeats the point of
+# throttling registration/login/OTP endpoints in the first place. Falls
+# back to LocMemCache with no Redis at all, so a bare `runserver` still
+# works with zero extra setup.
+# ---------------------------------------------------------------------------
+REDIS_URL = os.environ.get("REDIS_URL")
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": REDIS_URL,
+            "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient"},
+        }
+    }
+else:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
 AUTH_USER_MODEL = "accounts.User"
 

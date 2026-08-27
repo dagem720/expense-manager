@@ -72,6 +72,11 @@ class Expense(models.Model):
             # keyed off (user, date) — this is the index that keeps those
             # fast as row counts grow.
             models.Index(fields=["user", "date"], name="expense_user_date_idx"),
+            # The dashboard also filters/groups by category and by currency
+            # (category drill-down, per-currency breakdowns) — these keep
+            # those paths off a full per-user table scan too.
+            models.Index(fields=["user", "category"], name="expense_user_category_idx"),
+            models.Index(fields=["user", "currency"], name="expense_user_currency_idx"),
         ]
 
     def __str__(self):

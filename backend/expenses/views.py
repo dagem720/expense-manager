@@ -191,8 +191,11 @@ class DashboardView(EnvelopeMixin, APIView):
 
         # One small query per currency actually present (bounded by how many
         # distinct currencies a user really uses — a handful at most, not by
-        # row count) rather than a window-function subquery, for the single
-        # biggest expense in each.
+        # row count, and each hits the (user, currency) index) rather than a
+        # window-function subquery, for the single biggest expense in each.
+        # (A Postgres `DISTINCT ON` would do this in one query, but that's a
+        # Postgres-only construct — not worth the portability loss to shave
+        # a handful of already-indexed, sub-millisecond queries.)
         biggest_expense_by_currency = []
         for row in by_currency:
             biggest = (

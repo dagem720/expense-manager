@@ -1,0 +1,32 @@
+# Production image — multi-stage so the final image ships only the compiled
+# server and its traced dependencies, not the full node_modules tree or
+# source. Used by docker-compose.prod.yml; the plain ./Dockerfile (npm run
+# dev, bind-mounted source, full node_modules) stays the one docker-compose.yml
+# uses for local development with hot reload.
+
+FROM node:20-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+# `ci` installs exactly what's in the lockfile (no dependency resolution at
+# build time) — faster and reproducible across every build.
+RUN npm ci
+
+FROM node:20-slim AS builder
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN npm run build
+
+FROM node:20-slim AS runner
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+# `output: "standalone"` (next.config.js) traces the minimal server + deps
+# into .next/standalone — this is the only stage that needs copying.
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+COPY --from=builder /app/public ./public
+
+EXPOSE 3000
+CMD ["node", "server.js"]
