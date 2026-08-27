@@ -1,5 +1,14 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Bundles a production server into .next/standalone with only the files
+  // it actually needs traced in — no node_modules copy required in the
+  // runtime image. Cuts the production image from ~350MB down to tens of
+  // MB, which matters directly for how fast a replica can cold-start when
+  // scaling out under load (see frontend/Dockerfile.prod).
+  output: "standalone",
+  // Omits the `X-Powered-By: Next.js` response header — no functional
+  // benefit, just doesn't advertise the framework/version to every client.
+  poweredByHeader: false,
   // Django/DRF routes are trailing-slash-sensitive (e.g. /api/expenses/);
   // without this, Next's own trailing-slash normalization redirects those
   // requests before the rewrite below ever runs.

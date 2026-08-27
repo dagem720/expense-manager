@@ -28,7 +28,19 @@ _BODIES = {
 
 def generate_otp(user, purpose: str) -> None:
     """Invalidates any prior unused code for this (user, purpose), issues a
-    fresh 6-digit one, and emails it. The raw code is never persisted."""
+    fresh 6-digit one, and emails it. The raw code is never persisted.
+
+    This send is synchronous (real SMTP latency included) by design: a
+    background thread here would race the request/response cycle against
+    delivery with no way to report a failure back, and would silently
+    de-sync from tests asserting on `django.core.mail.outbox` right after
+    the call returns. The right place to stop one slow email from blocking
+    *other* users' requests is the WSGI server, not ad-hoc threading in
+    application code — see the `gthread` worker class in the production
+    gunicorn command (backend/Dockerfile), where a request blocked on SMTP
+    I/O yields its worker's other threads to different requests instead of
+    stalling the whole process.
+    """
     EmailOTP.objects.filter(user=user, purpose=purpose, is_used=False).delete()
 
     code = f"{secrets.randbelow(1_000_000):06d}"

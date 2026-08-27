@@ -1,4 +1,7 @@
+from django.db import connection
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from .logging_utils import get_request_id
 
@@ -36,3 +39,24 @@ class EnvelopeMixin:
                 "meta": {"request_id": get_request_id()},
             }
         return super().finalize_response(request, response, *args, **kwargs)
+
+
+class HealthCheckView(APIView):
+    """
+    Liveness/readiness probe for a load balancer or container orchestrator.
+
+    Deliberately outside EnvelopeMixin and unauthenticated: a probe hits this
+    many times a second per backend replica, so it skips the envelope, auth,
+    and throttling machinery entirely and only does the one thing a probe
+    actually needs verified — that this process can reach the database.
+    """
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        try:
+            connection.ensure_connection()
+        except Exception:
+            return Response({"status": "unhealthy"}, status=503)
+        return Response({"status": "ok"})

@@ -1,0 +1,109 @@
+# Production-shaped topology: nginx load-balancing across multiple backend
+# and frontend replicas, gunicorn instead of the dev server, no bind mounts
+# (images are immutable — code ships baked in, not live-reloaded), and
+# nothing but nginx exposed to the host. This is a separate, self-contained
+# stack rather than a docker-compose.yml override, so the two don't have to
+# be reasoned about together — the everyday dev loop in docker-compose.yml
+# is untouched by anything here.
+#
+# Run it with:
+#   docker compose -f docker-compose.prod.yml up --build
+#
+# Scale beyond the replica counts below with e.g.:
+#   docker compose -f docker-compose.prod.yml up --build --scale backend=5
+#
+# Before pointing this at a real domain: change CORS_ALLOWED_ORIGINS,
+# CSRF_TRUSTED_ORIGINS, and DJANGO_ALLOWED_HOSTS below (and DJANGO_DEBUG's
+# secure-cookie/HSTS behavior already assumes real TLS — terminate TLS at
+# nginx or a cloud load balancer in front of it for that to be meaningful).
+
+services:
+  db:
+    image: postgres:16-alpine
+    env_file: .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redis_data_prod:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      REDIS_URL: redis://redis:6379/0
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      CORS_ALLOWED_ORIGINS: http://localhost
+      CSRF_TRUSTED_ORIGINS: http://localhost
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      replicas: 3
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    env_file: .env
+    environment:
+      INTERNAL_API_BASE_URL: http://backend:8000/api
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      replicas: 2
+    restart: unless-stopped
+
+  # The one thing the host actually exposes: distributes each request
+  # across whichever backend/frontend replicas are alive right now (see
+  # nginx/nginx.conf for how it resolves them dynamically instead of
+  # freezing on whatever IPs existed when nginx started).
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+      - frontend
+    restart: unless-stopped
+
+volumes:
+  postgres_data_prod:
+  redis_data_prod:
