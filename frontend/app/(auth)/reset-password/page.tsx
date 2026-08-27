@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -61,15 +62,33 @@ function ConfirmCodeForm({
     }
   };
 
+  if (!initialEmail) {
+    return (
+      <div className="flex flex-col gap-4">
+        <h1 className="text-xl font-semibold text-slate-900">Reset password</h1>
+        <p className="text-sm text-slate-500">
+          We couldn&rsquo;t tell which account this is for. Start over from{" "}
+          <Link href="/forgot-password" className="font-medium text-brand-600 hover:underline">
+            Forgot password
+          </Link>
+          .
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <div>
         <h1 className="text-xl font-semibold text-slate-900">Reset password</h1>
-        <p className="text-sm text-slate-500">Enter the code we emailed you to continue.</p>
+        <p className="text-sm text-slate-500">
+          We sent a code to <span className="font-medium text-slate-700">{initialEmail}</span> to reset your
+          password.
+        </p>
       </div>
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
         <ErrorBanner message={formError} />
-        <FormField label="Email" id="email" type="email" autoComplete="email" error={errors.email?.message} {...register("email")} />
+        <input type="hidden" {...register("email")} />
         <FormField
           label="Reset code"
           id="code"
