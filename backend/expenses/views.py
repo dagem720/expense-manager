@@ -89,15 +89,17 @@ class DashboardView(EnvelopeMixin, APIView):
     dashboard: `category`/`currency`/`date_from`/`date_to` query params here
     narrow every figure at once (see DashboardQuerySerializer).
 
-    `by_currency`/`monthly_by_currency`/`weekly_by_currency` show every
-    currency the user actually has, each as its own honest total — never
-    blended together, since adding a $10 expense to a €10 expense as if
-    they were the same unit would be wrong. `by_category`/`top_category`/
-    `frequent_category`/`biggest_expense` are inherently single-answer
-    rankings, so they still resolve to one "reporting currency" — `currency`
-    if that filter is given, else `settings.BASE_CURRENCY` — with
-    `other_currency_count` reporting how many (already category/date-
-    filtered) expenses that leaves out of just those cards.
+    Every monetary figure here is either grouped BY currency (safe to
+    compute across mixed currencies, since nothing is summed across units —
+    `by_currency`/`monthly_by_currency`/`weekly_by_currency`/
+    `top_category_by_currency`/`biggest_expense_by_currency`) or is a pure
+    count with no currency at all (`frequent_category`). Nothing here ever
+    blends a $10 expense and a €10 expense into one number. `by_category`
+    (feeding the category pie chart) is the one exception — a pie chart's
+    slice sizes are only meaningful in one unit, so it resolves to a single
+    "reporting currency": `currency` if that filter is given, else
+    `settings.BASE_CURRENCY`. The currency pie chart's onClick is what lets
+    the frontend pick which currency that one reflects.
     """
 
     permission_classes = [IsAuthenticated]
@@ -125,7 +127,6 @@ class DashboardView(EnvelopeMixin, APIView):
 
         reporting_currency = filters.get("currency", settings.BASE_CURRENCY)
         money_qs = scoped_qs.filter(currency=reporting_currency)
-        other_currency_count = scoped_qs.exclude(currency=reporting_currency).count()
 
         expense_count = scoped_qs.count()
         by_currency = _group_by_currency(scoped_qs)
@@ -143,17 +144,65 @@ class DashboardView(EnvelopeMixin, APIView):
             .annotate(total=Sum("amount"), count=Count("id"))
             .order_by("-total")
         ]
-        # Both derived from the same small by_category list already fetched
-        # above — no extra query for either.
-        top_category = by_category[0] if by_category else None
-        frequent_category = max(by_category, key=lambda row: row["count"]) if by_category else None
 
-        biggest_expense = (
-            money_qs.select_related("category")
-            .order_by("-amount")
-            .values("id", "amount", "description", "category__name", "date")
-            .first()
+        # Pure count, no amounts involved — safe across every currency at
+        # once, so this is one plain answer rather than a per-currency list.
+        frequent_row = (
+            scoped_qs.values("category_id", "category__name").annotate(count=Count("id")).order_by("-count").first()
         )
+        frequent_category = (
+            {"category_id": frequent_row["category_id"], "category_name": frequent_row["category__name"], "count": frequent_row["count"]}
+            if frequent_row
+            else None
+        )
+
+        # The top category per currency, in one query: ordering by
+        # (currency, -total) means the first row seen for each currency is
+        # that currency's top category.
+        top_category_by_currency = []
+        seen_currencies = set()
+        for row in (
+            scoped_qs.values("currency", "category_id", "category__name")
+            .annotate(total=Sum("amount"))
+            .order_by("currency", "-total")
+        ):
+            if row["currency"] in seen_currencies:
+                continue
+            seen_currencies.add(row["currency"])
+            top_category_by_currency.append(
+                {
+                    "currency": row["currency"],
+                    "category_id": row["category_id"],
+                    "category_name": row["category__name"],
+                    "total": row["total"],
+                }
+            )
+        top_category_by_currency.sort(key=lambda row: row["total"], reverse=True)
+
+        # One small query per currency actually present (bounded by how many
+        # distinct currencies a user really uses — a handful at most, not by
+        # row count) rather than a window-function subquery, for the single
+        # biggest expense in each.
+        biggest_expense_by_currency = []
+        for row in by_currency:
+            biggest = (
+                scoped_qs.filter(currency=row["currency"])
+                .select_related("category")
+                .order_by("-amount")
+                .values("id", "amount", "description", "category__name", "date")
+                .first()
+            )
+            if biggest:
+                biggest_expense_by_currency.append(
+                    {
+                        "currency": row["currency"],
+                        "id": biggest["id"],
+                        "amount": biggest["amount"],
+                        "description": biggest["description"],
+                        "category_name": biggest["category__name"],
+                        "date": biggest["date"].isoformat(),
+                    }
+                )
 
         granularity = filters["granularity"]
         trend_start = filters.get("date_from") or _DEFAULT_WINDOW_START[granularity](today)
@@ -170,25 +219,14 @@ class DashboardView(EnvelopeMixin, APIView):
         return Response(
             {
                 "base_currency": reporting_currency,
-                "other_currency_count": other_currency_count,
                 "expense_count": expense_count,
                 "by_category": by_category,
                 "by_currency": by_currency,
                 "monthly_by_currency": monthly_by_currency,
                 "weekly_by_currency": weekly_by_currency,
-                "top_category": top_category,
+                "top_category_by_currency": top_category_by_currency,
                 "frequent_category": frequent_category,
-                "biggest_expense": (
-                    {
-                        "id": biggest_expense["id"],
-                        "amount": biggest_expense["amount"],
-                        "description": biggest_expense["description"],
-                        "category_name": biggest_expense["category__name"],
-                        "date": biggest_expense["date"].isoformat(),
-                    }
-                    if biggest_expense
-                    else None
-                ),
+                "biggest_expense_by_currency": biggest_expense_by_currency,
                 "trend": {
                     "granularity": granularity,
                     "points": [

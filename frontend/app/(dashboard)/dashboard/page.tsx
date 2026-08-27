@@ -8,11 +8,23 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { StatCard } from "@/components/StatCard";
 import { api, ApiError } from "@/lib/api";
 import { formatCurrency, formatDate } from "@/lib/format";
-import type { CurrencySummary, DashboardFilters, DashboardStats, TrendGranularity } from "@/lib/types";
+import type { BiggestExpense, CategoryByCurrency, CurrencySummary, DashboardFilters, DashboardStats, TrendGranularity } from "@/lib/types";
 
 function formatCurrencyList(rows: CurrencySummary[], fallbackCurrency: string): string[] {
   if (rows.length === 0) return [formatCurrency(0, fallbackCurrency)];
   return rows.map((r) => formatCurrency(r.total, r.currency));
+}
+
+function formatTopCategoryList(rows: CategoryByCurrency[]): string[] {
+  if (rows.length === 0) return ["—"];
+  if (rows.length === 1) return [rows[0].category_name];
+  return rows.map((r) => `${r.category_name} · ${formatCurrency(r.total, r.currency)}`);
+}
+
+function formatBiggestExpenseList(rows: BiggestExpense[]): string[] {
+  if (rows.length === 0) return ["—"];
+  if (rows.length === 1) return [formatCurrency(rows[0].amount, rows[0].currency)];
+  return rows.map((r) => `${formatCurrency(r.amount, r.currency)} · ${r.category_name}`);
 }
 
 const GRANULARITIES: { value: TrendGranularity; label: string }[] = [
@@ -110,10 +122,10 @@ export default function DashboardPage() {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
             <StatCard
               label="Top category"
-              value={stats.top_category ? stats.top_category.category_name : "—"}
+              value={formatTopCategoryList(stats.top_category_by_currency)}
               sub={
-                stats.top_category
-                  ? `${formatCurrency(stats.top_category.total, stats.base_currency)} in ${stats.base_currency}`
+                stats.top_category_by_currency.length === 1
+                  ? `${formatCurrency(stats.top_category_by_currency[0].total, stats.top_category_by_currency[0].currency)} total`
                   : undefined
               }
             />
@@ -124,23 +136,14 @@ export default function DashboardPage() {
             />
             <StatCard
               label="Biggest expense"
-              value={stats.biggest_expense ? formatCurrency(stats.biggest_expense.amount, stats.base_currency) : "—"}
+              value={formatBiggestExpenseList(stats.biggest_expense_by_currency)}
               sub={
-                stats.biggest_expense
-                  ? `${stats.biggest_expense.category_name} · ${formatDate(stats.biggest_expense.date)}`
+                stats.biggest_expense_by_currency.length === 1
+                  ? `${stats.biggest_expense_by_currency[0].category_name} · ${formatDate(stats.biggest_expense_by_currency[0].date)}`
                   : undefined
               }
             />
           </div>
-
-          {stats.other_currency_count > 0 && (
-            <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
-              Top category, most frequent category, and biggest expense are shown in {stats.base_currency}.{" "}
-              {stats.other_currency_count} expense{stats.other_currency_count === 1 ? "" : "s"} in other currencies{" "}
-              {stats.other_currency_count === 1 ? "isn't" : "aren't"} reflected there — click a slice in
-              &ldquo;Spending by currency&rdquo; below to switch.
-            </p>
-          )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">

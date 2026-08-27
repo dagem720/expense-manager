@@ -64,14 +64,16 @@ def test_dashboard_aggregates_match_hand_computed_totals(auth_client, food_categ
     assert Decimal(by_category["Bills"]["total"]) == Decimal("15.00")
     assert by_category["Bills"]["count"] == 3
 
-    assert data["top_category"]["category_name"] == "Travel"  # highest total
-    assert data["frequent_category"]["category_name"] == "Bills"  # highest count
+    top_category_by_currency = _by_currency_map(data, "top_category_by_currency")
+    assert top_category_by_currency["USD"]["category_name"] == "Travel"  # highest total
 
-    assert data["biggest_expense"]["category_name"] == "Travel"
-    assert Decimal(data["biggest_expense"]["amount"]) == Decimal("100.00")
+    assert data["frequent_category"]["category_name"] == "Bills"  # highest count, across all currencies
+
+    biggest_by_currency = _by_currency_map(data, "biggest_expense_by_currency")
+    assert biggest_by_currency["USD"]["category_name"] == "Travel"
+    assert Decimal(biggest_by_currency["USD"]["amount"]) == Decimal("100.00")
 
     assert data["base_currency"] == "USD"
-    assert data["other_currency_count"] == 0
 
 
 def test_dashboard_shows_every_currency_separately_not_blended(auth_client, food_category):
@@ -90,9 +92,33 @@ def test_dashboard_shows_every_currency_separately_not_blended(auth_client, food
     assert Decimal(by_currency["EUR"]["total"]) == Decimal("9000.00")
     assert data["expense_count"] == 2
 
-    # the ranking cards (top/frequent category, biggest expense) still
-    # resolve to one reporting currency (USD, the default base currency)
-    assert data["other_currency_count"] == 1
+    # top category and biggest expense are also broken out per currency —
+    # nothing about the EUR expense is left out of the dashboard
+    top_by_currency = _by_currency_map(data, "top_category_by_currency")
+    assert set(top_by_currency.keys()) == {"USD", "EUR"}
+    assert Decimal(top_by_currency["EUR"]["total"]) == Decimal("9000.00")
+
+    biggest_by_currency = _by_currency_map(data, "biggest_expense_by_currency")
+    assert set(biggest_by_currency.keys()) == {"USD", "EUR"}
+    assert Decimal(biggest_by_currency["EUR"]["amount"]) == Decimal("9000.00")
+
+
+def test_dashboard_frequent_category_spans_all_currencies(auth_client, food_category):
+    client, user = auth_client()
+    travel = Category.objects.get(name="Travel")
+
+    # Food: 2 transactions split across currencies; Travel: 1 big transaction.
+    # Frequent category must be Food by *count*, even though no single
+    # currency alone shows 2 Food transactions.
+    Expense.objects.create(user=user, category=food_category, amount="10.00", currency="USD", date=date(2026, 8, 1))
+    Expense.objects.create(user=user, category=food_category, amount="8.00", currency="EUR", date=date(2026, 8, 2))
+    Expense.objects.create(user=user, category=travel, amount="500.00", currency="USD", date=date(2026, 8, 3))
+
+    response = client.get("/api/dashboard")
+    data = response.json()["data"]
+
+    assert data["frequent_category"]["category_name"] == "Food"
+    assert data["frequent_category"]["count"] == 2
 
 
 def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
@@ -107,9 +133,9 @@ def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
     assert data["by_currency"] == []
     assert data["monthly_by_currency"] == []
     assert data["weekly_by_currency"] == []
-    assert data["top_category"] is None
+    assert data["top_category_by_currency"] == []
     assert data["frequent_category"] is None
-    assert data["biggest_expense"] is None
+    assert data["biggest_expense_by_currency"] == []
     assert data["trend"]["points"] == []
 
 
@@ -155,7 +181,6 @@ def test_dashboard_currency_filter_becomes_the_reporting_currency(auth_client, f
 
     assert data["base_currency"] == "EUR"
     assert data["expense_count"] == 1  # currency is a real filter, not just a reporting choice
-    assert data["other_currency_count"] == 0  # nothing left over once already filtered to one currency
     by_currency = _by_currency_map(data)
     assert list(by_currency.keys()) == ["EUR"]
     assert Decimal(by_currency["EUR"]["total"]) == Decimal("9000.00")
