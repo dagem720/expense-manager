@@ -208,13 +208,21 @@ class DashboardView(EnvelopeMixin, APIView):
         trend_start = filters.get("date_from") or _DEFAULT_WINDOW_START[granularity](today)
         trend_end = filters.get("date_to") or today
         trunc = _TRUNC_FOR_GRANULARITY[granularity]
-        trend = list(
-            money_qs.filter(date__gte=trend_start, date__lte=trend_end)
+        totals_by_period = {
+            row["period"]: row["total"]
+            for row in money_qs.filter(date__gte=trend_start, date__lte=trend_end)
             .annotate(period=trunc("date"))
             .values("period")
             .annotate(total=Sum("amount"))
-            .order_by("period")
-        )
+        }
+        # Zero-filled: every day/week/month in the window gets a bar, not
+        # just the ones with an expense — a client reading the chart
+        # shouldn't have to guess whether a missing bar means "$0" or
+        # "no data returned".
+        trend = [
+            {"period": period, "total": totals_by_period.get(period, 0)}
+            for period in _generate_periods(trend_start, trend_end, granularity)
+        ]
 
         return Response(
             {
@@ -247,6 +255,27 @@ def _months_ago(today: date, n: int) -> date:
     year = today.year + month_index // 12
     month = month_index % 12 + 1
     return date(year, month, 1)
+
+
+def _next_month(d: date) -> date:
+    return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
+def _generate_periods(start: date, end: date, granularity: str) -> list[date]:
+    """Every bucket start in [start, end], aligned the same way the
+    corresponding Trunc*("date") would group them — so a zero-fill lines up
+    exactly with whatever the aggregate query actually returned."""
+    if granularity == "daily":
+        periods, cursor, step = [], start, timedelta(days=1)
+    elif granularity == "weekly":
+        periods, cursor, step = [], start - timedelta(days=start.weekday()), timedelta(days=7)
+    else:
+        periods, cursor, step = [], start.replace(day=1), None
+
+    while cursor <= end:
+        periods.append(cursor)
+        cursor = _next_month(cursor) if granularity == "monthly" else cursor + step
+    return periods
 
 
 def _period_end(period_start: date, granularity: str) -> date:

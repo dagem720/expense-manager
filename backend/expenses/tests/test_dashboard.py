@@ -136,7 +136,10 @@ def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
     assert data["top_category_by_currency"] == []
     assert data["frequent_category"] is None
     assert data["biggest_expense_by_currency"] == []
-    assert data["trend"]["points"] == []
+    # zero-filled: even with no expenses, the default 6-month window still
+    # yields one $0 bucket per month rather than an empty chart
+    assert len(data["trend"]["points"]) == 6
+    assert all(Decimal(p["total"]) == Decimal("0") for p in data["trend"]["points"])
 
 
 def test_dashboard_by_currency_breakdown(auth_client, food_category):
@@ -228,9 +231,13 @@ def test_dashboard_trend_granularity_daily_and_weekly(auth_client, food_category
 
     daily = client.get("/api/dashboard", {"granularity": "daily"}).json()["data"]["trend"]
     assert daily["granularity"] == "daily"
+    # zero-filled: all 30 days in the window appear, not just the 2 with data
+    assert len(daily["points"]) == 30
     points_by_day = {p["period"]: p for p in daily["points"]}
     assert Decimal(points_by_day["2026-08-27"]["total"]) == Decimal("15.00")
     assert points_by_day["2026-08-27"]["period_end"] == "2026-08-27"
+    # a day with no expenses still gets a $0 bucket instead of being absent
+    assert Decimal(points_by_day["2026-08-26"]["total"]) == Decimal("0")
 
     weekly = client.get("/api/dashboard", {"granularity": "weekly"}).json()["data"]["trend"]
     assert weekly["granularity"] == "weekly"
