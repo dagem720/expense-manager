@@ -88,7 +88,7 @@ Each expense carries its own currency (`Expense.currency`, one of 15 common ISO 
 
 Every chart is clickable and filters the whole dashboard at once — click a category or currency pie slice, or a bar in the trend chart, and `GET /api/dashboard` re-requests with `category`/`currency`/`date_from`/`date_to` query params (`DashboardQuerySerializer`) that narrow every stat card, both pie charts, and the trend chart together. Click the same segment again (or "Clear all filters") to reset.
 
-The trend chart supports daily/weekly/monthly granularity via a segmented control. Daily is intentionally sparse — only days with an actual expense get a bar, over a rolling 30-day window. Weekly and monthly are zero-filled instead — every week/month in the window gets a bucket even at $0, so the chart always reads as a complete, gapless timeline: weekly shows one month (this month by default, or whichever month is in focus via a date filter) broken into its weeks, and monthly shows the last 6 months. Clicking a bar sets an exact `date_from`/`date_to` for the rest of the dashboard, using each bucket's correctly-computed end date (day/week/month-end).
+The trend chart supports daily/weekly/monthly granularity via a segmented control, each a rolling window ending today (last 30 days / last 12 weeks / last 6 months). Daily is intentionally sparse — only days with an actual expense get a bar. Weekly and monthly are zero-filled instead — every week/month in the window gets a bucket even at $0, so the chart always reads as a complete, gapless timeline. Clicking a bar sets an exact `date_from`/`date_to` for the rest of the dashboard, using each bucket's correctly-computed end date (day/week/month-end).
 
 ## Security
 
