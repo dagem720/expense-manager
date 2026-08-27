@@ -8,7 +8,12 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { StatCard } from "@/components/StatCard";
 import { api, ApiError } from "@/lib/api";
 import { formatCurrency, formatDate } from "@/lib/format";
-import type { DashboardFilters, DashboardStats, TrendGranularity } from "@/lib/types";
+import type { CurrencySummary, DashboardFilters, DashboardStats, TrendGranularity } from "@/lib/types";
+
+function formatCurrencyList(rows: CurrencySummary[], fallbackCurrency: string): string[] {
+  if (rows.length === 0) return [formatCurrency(0, fallbackCurrency)];
+  return rows.map((r) => formatCurrency(r.total, r.currency));
+}
 
 const GRANULARITIES: { value: TrendGranularity; label: string }[] = [
   { value: "daily", label: "Daily" },
@@ -95,19 +100,10 @@ export default function DashboardPage() {
 
       {stats && (
         <>
-          {stats.other_currency_count > 0 && (
-            <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
-              Totals below are in {stats.base_currency}. {stats.other_currency_count} expense
-              {stats.other_currency_count === 1 ? "" : "s"} in other currencies{" "}
-              {stats.other_currency_count === 1 ? "isn't" : "aren't"} included — mixing currencies in one total
-              wouldn&rsquo;t be meaningful. Click a slice in &ldquo;Spending by currency&rdquo; below to drill into one.
-            </p>
-          )}
-
           <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
-            <StatCard label="Total expenses" value={formatCurrency(stats.total_expenses, stats.base_currency)} />
-            <StatCard label="This month" value={formatCurrency(stats.monthly_expenses, stats.base_currency)} />
-            <StatCard label="This week" value={formatCurrency(stats.weekly_expenses, stats.base_currency)} />
+            <StatCard label="Total expenses" value={formatCurrencyList(stats.by_currency, stats.base_currency)} />
+            <StatCard label="This month" value={formatCurrencyList(stats.monthly_by_currency, stats.base_currency)} />
+            <StatCard label="This week" value={formatCurrencyList(stats.weekly_by_currency, stats.base_currency)} />
             <StatCard label="Expense count" value={String(stats.expense_count)} />
           </div>
 
@@ -115,7 +111,11 @@ export default function DashboardPage() {
             <StatCard
               label="Top category"
               value={stats.top_category ? stats.top_category.category_name : "—"}
-              sub={stats.top_category ? `${formatCurrency(stats.top_category.total, stats.base_currency)} total` : undefined}
+              sub={
+                stats.top_category
+                  ? `${formatCurrency(stats.top_category.total, stats.base_currency)} in ${stats.base_currency}`
+                  : undefined
+              }
             />
             <StatCard
               label="Most frequent category"
@@ -132,6 +132,15 @@ export default function DashboardPage() {
               }
             />
           </div>
+
+          {stats.other_currency_count > 0 && (
+            <p className="rounded-md border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+              Top category, most frequent category, and biggest expense are shown in {stats.base_currency}.{" "}
+              {stats.other_currency_count} expense{stats.other_currency_count === 1 ? "" : "s"} in other currencies{" "}
+              {stats.other_currency_count === 1 ? "isn't" : "aren't"} reflected there — click a slice in
+              &ldquo;Spending by currency&rdquo; below to switch.
+            </p>
+          )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">

@@ -63,12 +63,11 @@ export interface TrendPoint {
 export interface DashboardStats {
   base_currency: string;
   other_currency_count: number;
-  total_expenses: string;
   expense_count: number;
-  monthly_expenses: string;
-  weekly_expenses: string;
   by_category: CategorySummary[];
   by_currency: CurrencySummary[];
+  monthly_by_currency: CurrencySummary[];
+  weekly_by_currency: CurrencySummary[];
   top_category: CategorySummary | null;
   frequent_category: CategorySummary | null;
   biggest_expense: BiggestExpense | null;

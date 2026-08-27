@@ -8,6 +8,10 @@ from expenses.models import Category, Expense
 pytestmark = pytest.mark.django_db
 
 
+def _by_currency_map(data, key="by_currency"):
+    return {row["currency"]: row for row in data[key]}
+
+
 def test_dashboard_aggregates_match_hand_computed_totals(auth_client, food_category, monkeypatch):
     client, user = auth_client()
     travel = Category.objects.get(name="Travel")
@@ -47,10 +51,12 @@ def test_dashboard_aggregates_match_hand_computed_totals(auth_client, food_categ
     data = response.json()["data"]
 
     assert response.status_code == 200
-    assert Decimal(data["total_expenses"]) == Decimal("140.00")
+    assert Decimal(_by_currency_map(data)["USD"]["total"]) == Decimal("140.00")
     assert data["expense_count"] == 6
-    assert Decimal(data["monthly_expenses"]) == Decimal("40.00")  # everything above except the Travel row
-    assert Decimal(data["weekly_expenses"]) == Decimal("15.00")  # only the three Bills rows
+    # everything above except the Travel row
+    assert Decimal(_by_currency_map(data, "monthly_by_currency")["USD"]["total"]) == Decimal("40.00")
+    # only the three Bills rows
+    assert Decimal(_by_currency_map(data, "weekly_by_currency")["USD"]["total"]) == Decimal("15.00")
 
     by_category = {row["category_name"]: row for row in data["by_category"]}
     assert Decimal(by_category["Food"]["total"]) == Decimal("25.00")
@@ -68,7 +74,7 @@ def test_dashboard_aggregates_match_hand_computed_totals(auth_client, food_categ
     assert data["other_currency_count"] == 0
 
 
-def test_dashboard_excludes_other_currencies_from_monetary_totals(auth_client, food_category):
+def test_dashboard_shows_every_currency_separately_not_blended(auth_client, food_category):
     client, user = auth_client()
 
     Expense.objects.create(user=user, category=food_category, amount="10.00", currency="USD", date=date(2026, 8, 1))
@@ -77,11 +83,16 @@ def test_dashboard_excludes_other_currencies_from_monetary_totals(auth_client, f
     response = client.get("/api/dashboard")
     data = response.json()["data"]
 
-    # the huge EUR expense must not bleed into a USD total
-    assert Decimal(data["total_expenses"]) == Decimal("10.00")
-    assert data["other_currency_count"] == 1
-    # count itself is currency-agnostic — both expenses are counted
+    # both currencies show up, each with its own honest total — never
+    # summed into one number
+    by_currency = _by_currency_map(data)
+    assert Decimal(by_currency["USD"]["total"]) == Decimal("10.00")
+    assert Decimal(by_currency["EUR"]["total"]) == Decimal("9000.00")
     assert data["expense_count"] == 2
+
+    # the ranking cards (top/frequent category, biggest expense) still
+    # resolve to one reporting currency (USD, the default base currency)
+    assert data["other_currency_count"] == 1
 
 
 def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
@@ -94,6 +105,8 @@ def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
     assert data["expense_count"] == 0
     assert data["by_category"] == []
     assert data["by_currency"] == []
+    assert data["monthly_by_currency"] == []
+    assert data["weekly_by_currency"] == []
     assert data["top_category"] is None
     assert data["frequent_category"] is None
     assert data["biggest_expense"] is None
@@ -108,7 +121,7 @@ def test_dashboard_by_currency_breakdown(auth_client, food_category):
     Expense.objects.create(user=user, category=food_category, amount="5.00", currency="EUR", date=date(2026, 8, 3))
 
     response = client.get("/api/dashboard")
-    by_currency = {row["currency"]: row for row in response.json()["data"]["by_currency"]}
+    by_currency = _by_currency_map(response.json()["data"])
 
     assert Decimal(by_currency["USD"]["total"]) == Decimal("30.00")
     assert by_currency["USD"]["count"] == 2
@@ -127,7 +140,7 @@ def test_dashboard_category_filter_narrows_everything(auth_client, food_category
     data = response.json()["data"]
 
     assert data["expense_count"] == 1
-    assert Decimal(data["total_expenses"]) == Decimal("10.00")
+    assert Decimal(_by_currency_map(data)["USD"]["total"]) == Decimal("10.00")
     assert [row["category_name"] for row in data["by_category"]] == ["Food"]
 
 
@@ -141,9 +154,11 @@ def test_dashboard_currency_filter_becomes_the_reporting_currency(auth_client, f
     data = response.json()["data"]
 
     assert data["base_currency"] == "EUR"
-    assert Decimal(data["total_expenses"]) == Decimal("9000.00")
     assert data["expense_count"] == 1  # currency is a real filter, not just a reporting choice
     assert data["other_currency_count"] == 0  # nothing left over once already filtered to one currency
+    by_currency = _by_currency_map(data)
+    assert list(by_currency.keys()) == ["EUR"]
+    assert Decimal(by_currency["EUR"]["total"]) == Decimal("9000.00")
 
 
 def test_dashboard_rejects_unknown_currency_filter(auth_client):
@@ -163,7 +178,7 @@ def test_dashboard_date_range_filter(auth_client, food_category):
     data = response.json()["data"]
 
     assert data["expense_count"] == 2
-    assert Decimal(data["total_expenses"]) == Decimal("30.00")
+    assert Decimal(_by_currency_map(data)["USD"]["total"]) == Decimal("30.00")
 
 
 def test_dashboard_trend_granularity_daily_and_weekly(auth_client, food_category, monkeypatch):
