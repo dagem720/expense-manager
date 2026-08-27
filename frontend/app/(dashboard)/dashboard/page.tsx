@@ -1,0 +1,73 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+import { CategoryBreakdownChart, MonthlyTrendChart } from "@/components/DashboardCharts";
+import { ErrorBanner } from "@/components/ErrorBanner";
+import { StatCard } from "@/components/StatCard";
+import { api, ApiError } from "@/lib/api";
+import { formatCurrency, formatDate } from "@/lib/format";
+import type { DashboardStats } from "@/lib/types";
+
+export default function DashboardPage() {
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .get<DashboardStats>("/dashboard")
+      .then(setStats)
+      .catch((err) => setError(err instanceof ApiError ? err.message : "Could not load your dashboard."));
+  }, []);
+
+  return (
+    <div className="flex flex-col gap-6">
+      <h1 className="text-2xl font-semibold text-slate-900">Dashboard</h1>
+      <ErrorBanner message={error} />
+
+      {stats && (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
+            <StatCard label="Total expenses" value={formatCurrency(stats.total_expenses)} />
+            <StatCard label="This month" value={formatCurrency(stats.monthly_expenses)} />
+            <StatCard label="This week" value={formatCurrency(stats.weekly_expenses)} />
+            <StatCard label="Expense count" value={String(stats.expense_count)} />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+            <StatCard
+              label="Top category"
+              value={stats.top_category ? stats.top_category.category_name : "—"}
+              sub={stats.top_category ? `${formatCurrency(stats.top_category.total)} total` : undefined}
+            />
+            <StatCard
+              label="Most frequent category"
+              value={stats.frequent_category ? stats.frequent_category.category_name : "—"}
+              sub={stats.frequent_category ? `${stats.frequent_category.count} transactions` : undefined}
+            />
+            <StatCard
+              label="Biggest expense"
+              value={stats.biggest_expense ? formatCurrency(stats.biggest_expense.amount) : "—"}
+              sub={
+                stats.biggest_expense
+                  ? `${stats.biggest_expense.category_name} · ${formatDate(stats.biggest_expense.date)}`
+                  : undefined
+              }
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 className="mb-2 text-sm font-medium text-slate-700">Spending by category</h2>
+              <CategoryBreakdownChart data={stats.by_category} />
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+              <h2 className="mb-2 text-sm font-medium text-slate-700">Last 6 months</h2>
+              <MonthlyTrendChart data={stats.monthly_trend} />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

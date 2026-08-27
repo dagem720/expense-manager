@@ -1,0 +1,65 @@
+import secrets
+from datetime import timedelta
+
+from django.contrib.auth.hashers import check_password, make_password
+from django.core.mail import send_mail
+from django.utils import timezone
+
+from .models import EmailOTP
+
+OTP_TTL_MINUTES = 10
+
+_SUBJECTS = {
+    EmailOTP.PURPOSE_VERIFY_EMAIL: "Verify your email — Expense Manager",
+    EmailOTP.PURPOSE_PASSWORD_RESET: "Reset your password — Expense Manager",
+}
+
+_BODIES = {
+    EmailOTP.PURPOSE_VERIFY_EMAIL: (
+        "Your Expense Manager verification code is {code}. It expires in "
+        f"{OTP_TTL_MINUTES} minutes. If you didn't request this, ignore this email."
+    ),
+    EmailOTP.PURPOSE_PASSWORD_RESET: (
+        "Your Expense Manager password reset code is {code}. It expires in "
+        f"{OTP_TTL_MINUTES} minutes. If you didn't request this, ignore this email."
+    ),
+}
+
+
+def generate_otp(user, purpose: str) -> None:
+    """Invalidates any prior unused code for this (user, purpose), issues a
+    fresh 6-digit one, and emails it. The raw code is never persisted."""
+    EmailOTP.objects.filter(user=user, purpose=purpose, is_used=False).delete()
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    EmailOTP.objects.create(
+        user=user,
+        purpose=purpose,
+        code_hash=make_password(code),
+        expires_at=timezone.now() + timedelta(minutes=OTP_TTL_MINUTES),
+    )
+
+    send_mail(
+        subject=_SUBJECTS[purpose],
+        message=_BODIES[purpose].format(code=code),
+        from_email=None,  # falls back to settings.DEFAULT_FROM_EMAIL
+        recipient_list=[user.email],
+    )
+
+
+def verify_otp(user, purpose: str, code: str) -> bool:
+    """Checks `code` against the latest unused, unexpired OTP for (user,
+    purpose). Marks it used on success so it can't be replayed."""
+    otp = (
+        EmailOTP.objects.filter(user=user, purpose=purpose, is_used=False)
+        .order_by("-created_at")
+        .first()
+    )
+    if otp is None or otp.expires_at < timezone.now():
+        return False
+    if not check_password(code, otp.code_hash):
+        return False
+
+    otp.is_used = True
+    otp.save(update_fields=["is_used"])
+    return True

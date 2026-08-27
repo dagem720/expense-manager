@@ -1,0 +1,68 @@
+export interface User {
+  id: number;
+  email: string;
+  first_name: string;
+  last_name: string;
+  date_joined: string;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  is_default: boolean;
+}
+
+export interface Expense {
+  id: number;
+  amount: string;
+  date: string;
+  description: string;
+  category: number;
+  category_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaginatedResult<T> {
+  results: T[];
+  count: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CategorySummary {
+  category_id: number;
+  category_name: string;
+  total: string;
+  count: number;
+}
+
+export interface BiggestExpense {
+  id: number;
+  amount: string;
+  description: string;
+  category_name: string;
+  date: string;
+}
+
+export interface DashboardStats {
+  total_expenses: string;
+  expense_count: number;
+  monthly_expenses: string;
+  weekly_expenses: string;
+  by_category: CategorySummary[];
+  top_category: CategorySummary | null;
+  frequent_category: CategorySummary | null;
+  biggest_expense: BiggestExpense | null;
+  monthly_trend: { month: string; total: string }[];
+}
+
+export interface ApiFieldErrors {
+  [field: string]: string[] | ApiFieldErrors;
+}
+
+export interface ApiErrorShape {
+  code: string;
+  message: string;
+  details: ApiFieldErrors | null;
+}
