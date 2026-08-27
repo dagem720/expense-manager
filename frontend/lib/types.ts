@@ -15,6 +15,7 @@ export interface Category {
 export interface Expense {
   id: number;
   amount: string;
+  currency: string;
   date: string;
   description: string;
   category: number;
@@ -46,6 +47,8 @@ export interface BiggestExpense {
 }
 
 export interface DashboardStats {
+  base_currency: string;
+  other_currency_count: number;
   total_expenses: string;
   expense_count: number;
   monthly_expenses: string;

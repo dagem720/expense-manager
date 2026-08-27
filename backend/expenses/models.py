@@ -2,6 +2,27 @@ from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 
+# (ISO 4217 code, display label) — kept small and common rather than the
+# full ISO list, since it's rendered as a dropdown at expense-creation time.
+CURRENCY_CHOICES = [
+    ("USD", "US Dollar (USD)"),
+    ("EUR", "Euro (EUR)"),
+    ("GBP", "British Pound (GBP)"),
+    ("JPY", "Japanese Yen (JPY)"),
+    ("CAD", "Canadian Dollar (CAD)"),
+    ("AUD", "Australian Dollar (AUD)"),
+    ("CHF", "Swiss Franc (CHF)"),
+    ("CNY", "Chinese Yuan (CNY)"),
+    ("INR", "Indian Rupee (INR)"),
+    ("ETB", "Ethiopian Birr (ETB)"),
+    ("KES", "Kenyan Shilling (KES)"),
+    ("NGN", "Nigerian Naira (NGN)"),
+    ("ZAR", "South African Rand (ZAR)"),
+    ("MXN", "Mexican Peso (MXN)"),
+    ("BRL", "Brazilian Real (BRL)"),
+]
+CURRENCY_CODES = [code for code, _ in CURRENCY_CHOICES]
+
 
 class Category(models.Model):
     """Fixed default categories (Food, Travel, Bills, ...) are seeded via a
@@ -38,6 +59,7 @@ class Expense(models.Model):
     amount = models.DecimalField(
         max_digits=12, decimal_places=2, validators=[MinValueValidator(0.01)]
     )
+    currency = models.CharField(max_length=3, choices=CURRENCY_CHOICES, default="USD")
     date = models.DateField()
     description = models.CharField(max_length=255, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

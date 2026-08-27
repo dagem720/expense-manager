@@ -26,6 +26,7 @@ class ExpenseSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "amount",
+            "currency",
             "date",
             "description",
             "category",
@@ -51,3 +52,9 @@ class ExpenseSerializer(serializers.ModelSerializer):
         if not visible.filter(pk=value.pk).exists():
             raise serializers.ValidationError("Select a valid category.")
         return value
+
+
+class BulkDeleteSerializer(serializers.Serializer):
+    ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=500
+    )

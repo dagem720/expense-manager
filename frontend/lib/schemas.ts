@@ -69,6 +69,7 @@ const todayPlusOneDay = () => {
 
 export const expenseSchema = z.object({
   amount: z.coerce.number({ invalid_type_error: "Amount is required" }).positive("Amount must be greater than zero"),
+  currency: z.string().length(3, "Select a currency"),
   date: z
     .string()
     .min(1, "Date is required")

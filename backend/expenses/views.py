@@ -1,19 +1,24 @@
 from datetime import date, timedelta
 
+from django.conf import settings
 from django.db.models import Q, Sum, Count
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
+from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, viewsets
+from rest_framework.decorators import action
+from rest_framework.filters import SearchFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.filters import AliasingOrderingFilter
 from core.views import EnvelopeMixin
 from core.viewsets import UserScopedModelViewSet
 
 from .filters import ExpenseFilter
 from .models import Category, Expense
-from .serializers import CategorySerializer, ExpenseSerializer
+from .serializers import BulkDeleteSerializer, CategorySerializer, ExpenseSerializer
 
 
 class CategoryViewSet(EnvelopeMixin, mixins.ListModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
@@ -33,12 +38,27 @@ class CategoryViewSet(EnvelopeMixin, mixins.ListModelMixin, mixins.CreateModelMi
 class ExpenseViewSet(UserScopedModelViewSet):
     serializer_class = ExpenseSerializer
     filterset_class = ExpenseFilter
+    filter_backends = [DjangoFilterBackend, SearchFilter, AliasingOrderingFilter]
     search_fields = ["description"]
-    ordering_fields = ["date", "amount", "created_at"]
+    # Explicit allow-list (never all fields) prevents sorting by an arbitrary
+    # column; "category" is exposed to clients but actually orders by the
+    # category's name, not its internal id (see AliasingOrderingFilter).
+    ordering_fields = ["date", "amount", "created_at", "description", "category"]
+    ordering_field_aliases = {"category": "category__name"}
     ordering = ["-date", "-created_at"]
 
     def get_queryset(self):
         return Expense.objects.select_related("category").filter(user=self.request.user)
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        serializer = BulkDeleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        # get_queryset() is already scoped to request.user, so this can only
+        # ever delete the caller's own rows regardless of which ids are sent.
+        deleted_count, _ = self.get_queryset().filter(id__in=serializer.validated_data["ids"]).delete()
+        return Response({"deleted_count": deleted_count})
 
 
 class DashboardView(EnvelopeMixin, APIView):
@@ -46,17 +66,28 @@ class DashboardView(EnvelopeMixin, APIView):
     All figures come from a small, fixed number of aggregate SQL queries
     (aggregate()/annotate()) scoped to the (user, date) index — never by
     pulling every expense row into Python and summing in application code.
+
+    Monetary totals only ever sum expenses in `settings.BASE_CURRENCY` —
+    adding a $10 expense to a €10 expense as if they were the same unit
+    would just be wrong. `other_currency_count` tells the frontend how many
+    expenses were left out of the totals for that reason.
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        base_qs = Expense.objects.filter(user=request.user)
+        all_qs = Expense.objects.filter(user=request.user)
+        base_qs = all_qs.filter(currency=settings.BASE_CURRENCY)
         today = timezone.now().date()
         month_start = today.replace(day=1)
         week_start = today - timedelta(days=today.weekday())  # Monday
 
-        totals = base_qs.aggregate(total_amount=Sum("amount"), total_count=Count("id"))
+        other_currency_count = all_qs.exclude(currency=settings.BASE_CURRENCY).count()
+
+        # Count is currency-agnostic (unlike every other figure here), so it
+        # covers every expense, not just base-currency ones.
+        total_count = all_qs.count()
+        total_amount = base_qs.aggregate(total_amount=Sum("amount"))["total_amount"] or 0
         monthly_total = (
             base_qs.filter(date__gte=month_start).aggregate(amount=Sum("amount"))["amount"] or 0
         )
@@ -95,8 +126,10 @@ class DashboardView(EnvelopeMixin, APIView):
 
         return Response(
             {
-                "total_expenses": totals["total_amount"] or 0,
-                "expense_count": totals["total_count"] or 0,
+                "base_currency": settings.BASE_CURRENCY,
+                "other_currency_count": other_currency_count,
+                "total_expenses": total_amount,
+                "expense_count": total_count,
                 "monthly_expenses": monthly_total,
                 "weekly_expenses": weekly_total,
                 "by_category": by_category,

@@ -1,7 +1,22 @@
-const currencyFormatter = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const formatters = new Map<string, Intl.NumberFormat>();
 
-export function formatCurrency(value: string | number): string {
-  return currencyFormatter.format(Number(value));
+function formatterFor(currency: string): Intl.NumberFormat {
+  let formatter = formatters.get(currency);
+  if (!formatter) {
+    try {
+      formatter = new Intl.NumberFormat("en-US", { style: "currency", currency });
+    } catch {
+      // Intl throws on a currency code it doesn't recognize — fall back
+      // rather than let a bad/unknown code break the whole page.
+      formatter = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+    }
+    formatters.set(currency, formatter);
+  }
+  return formatter;
+}
+
+export function formatCurrency(value: string | number, currency = "USD"): string {
+  return formatterFor(currency).format(Number(value));
 }
 
 export function formatDate(value: string): string {

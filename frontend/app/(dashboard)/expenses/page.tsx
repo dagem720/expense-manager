@@ -8,13 +8,22 @@ import { ExpenseForm } from "@/components/ExpenseForm";
 import { ExpenseTable } from "@/components/ExpenseTable";
 import { Modal } from "@/components/Modal";
 import { api, ApiError } from "@/lib/api";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatDate } from "@/lib/format";
 import type { ExpenseInput } from "@/lib/schemas";
 import type { Category, Expense, PaginatedResult } from "@/lib/types";
 
 const PAGE_SIZE = 20;
 
 type EditingState = { mode: "create" } | { mode: "edit"; expense: Expense } | null;
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between border-b border-slate-100 py-2 text-sm last:border-b-0">
+      <span className="text-slate-500">{label}</span>
+      <span className="font-medium text-slate-900">{value}</span>
+    </div>
+  );
+}
 
 export default function ExpensesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
@@ -31,6 +40,10 @@ export default function ExpensesPage() {
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -61,8 +74,38 @@ export default function ExpensesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, category, dateFrom, dateTo, ordering, offset]);
 
+  // The visible page changed, so any prior selection may no longer be valid.
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [search, category, dateFrom, dateTo, ordering, offset]);
+
   const resetToFirstPage = () => setOffset(0);
   const activeFilterCount = [search, category, dateFrom, dateTo].filter(Boolean).length;
+
+  const handleSort = (field: string) => {
+    setOrdering((current) => {
+      const currentField = current.replace(/^-/, "");
+      return currentField === field && !current.startsWith("-") ? `-${field}` : field;
+    });
+    resetToFirstPage();
+  };
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = (checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      expenses.forEach((e) => (checked ? next.add(e.id) : next.delete(e.id)));
+      return next;
+    });
+  };
 
   const handleCreate = async (values: ExpenseInput) => {
     await api.post("/expenses", values);
@@ -90,6 +133,27 @@ export default function ExpensesPage() {
       setDeleting(false);
     }
   };
+
+  const confirmBulkDelete = async () => {
+    setBulkDeleting(true);
+    setBulkDeleteError(null);
+    try {
+      await api.post("/expenses/bulk-delete", { ids: Array.from(selectedIds) });
+      setBulkDeleteOpen(false);
+      setSelectedIds(new Set());
+      loadExpenses();
+    } catch (err) {
+      setBulkDeleteError(err instanceof ApiError ? err.message : "Could not delete the selected expenses.");
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const selectedExpenses = expenses.filter((e) => selectedIds.has(e.id));
+  const selectedTotalsByCurrency = selectedExpenses.reduce<Record<string, number>>((acc, e) => {
+    acc[e.currency] = (acc[e.currency] || 0) + Number(e.amount);
+    return acc;
+  }, {});
 
   return (
     <div className="flex flex-col gap-6">
@@ -199,10 +263,23 @@ export default function ExpensesPage() {
               <option value="date">Oldest first</option>
               <option value="-amount">Amount: high to low</option>
               <option value="amount">Amount: low to high</option>
+              <option value="category">Category: A–Z</option>
+              <option value="description">Description: A–Z</option>
             </select>
           </label>
         </div>
       </div>
+
+      {selectedIds.size > 0 && (
+        <div className="flex items-center justify-between rounded-lg border border-brand-100 bg-brand-50 px-4 py-3">
+          <span className="text-sm font-medium text-brand-800">
+            {selectedIds.size} selected
+          </span>
+          <Button variant="danger" onClick={() => setBulkDeleteOpen(true)}>
+            Delete selected
+          </Button>
+        </div>
+      )}
 
       <ExpenseTable
         expenses={expenses}
@@ -211,25 +288,56 @@ export default function ExpensesPage() {
           setDeleteError(null);
           setDeleteTarget(expense);
         }}
+        ordering={ordering}
+        onSort={handleSort}
+        selectedIds={selectedIds}
+        onToggleSelect={toggleSelect}
+        onToggleSelectAll={toggleSelectAll}
       />
 
       {deleteTarget && (
         <Modal title="Delete expense" onClose={() => (deleting ? undefined : setDeleteTarget(null))}>
           <div className="flex flex-col gap-4">
             <ErrorBanner message={deleteError} />
-            <p className="text-sm text-slate-600">
-              Delete{" "}
-              <span className="font-medium text-slate-900">
-                {deleteTarget.description || deleteTarget.category_name}
-              </span>{" "}
-              ({formatCurrency(deleteTarget.amount)})? This can&rsquo;t be undone.
-            </p>
+            <p className="text-sm text-slate-700">Are you sure you want to delete this expense?</p>
+            <div className="rounded-md border border-slate-200 px-3">
+              <DetailRow label="Date" value={formatDate(deleteTarget.date)} />
+              <DetailRow label="Category" value={deleteTarget.category_name} />
+              <DetailRow label="Description" value={deleteTarget.description || "—"} />
+              <DetailRow label="Amount" value={formatCurrency(deleteTarget.amount, deleteTarget.currency)} />
+            </div>
+            <p className="text-xs text-slate-500">This can&rsquo;t be undone.</p>
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>
                 Cancel
               </Button>
               <Button variant="danger" onClick={confirmDelete} disabled={deleting}>
                 {deleting ? "Deleting…" : "Delete"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {bulkDeleteOpen && (
+        <Modal title="Delete selected expenses" onClose={() => (bulkDeleting ? undefined : setBulkDeleteOpen(false))}>
+          <div className="flex flex-col gap-4">
+            <ErrorBanner message={bulkDeleteError} />
+            <p className="text-sm text-slate-700">
+              Are you sure you want to delete these {selectedIds.size} expense{selectedIds.size === 1 ? "" : "s"}?
+            </p>
+            <div className="rounded-md border border-slate-200 px-3">
+              {Object.entries(selectedTotalsByCurrency).map(([currency, total]) => (
+                <DetailRow key={currency} label={`Total (${currency})`} value={formatCurrency(total, currency)} />
+              ))}
+            </div>
+            <p className="text-xs text-slate-500">This can&rsquo;t be undone.</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setBulkDeleteOpen(false)} disabled={bulkDeleting}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={confirmBulkDelete} disabled={bulkDeleting}>
+                {bulkDeleting ? "Deleting…" : "Delete"}
               </Button>
             </div>
           </div>

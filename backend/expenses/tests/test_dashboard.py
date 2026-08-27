@@ -64,6 +64,25 @@ def test_dashboard_aggregates_match_hand_computed_totals(auth_client, food_categ
     assert data["biggest_expense"]["category_name"] == "Travel"
     assert Decimal(data["biggest_expense"]["amount"]) == Decimal("100.00")
 
+    assert data["base_currency"] == "USD"
+    assert data["other_currency_count"] == 0
+
+
+def test_dashboard_excludes_other_currencies_from_monetary_totals(auth_client, food_category):
+    client, user = auth_client()
+
+    Expense.objects.create(user=user, category=food_category, amount="10.00", currency="USD", date=date(2026, 8, 1))
+    Expense.objects.create(user=user, category=food_category, amount="9000.00", currency="EUR", date=date(2026, 8, 2))
+
+    response = client.get("/api/dashboard")
+    data = response.json()["data"]
+
+    # the huge EUR expense must not bleed into a USD total
+    assert Decimal(data["total_expenses"]) == Decimal("10.00")
+    assert data["other_currency_count"] == 1
+    # count itself is currency-agnostic — both expenses are counted
+    assert data["expense_count"] == 2
+
 
 def test_dashboard_with_no_expenses_returns_nulls_not_errors(auth_client):
     client, _user = auth_client()

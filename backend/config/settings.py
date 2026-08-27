@@ -100,6 +100,11 @@ DATABASES = {
 
 AUTH_USER_MODEL = "accounts.User"
 
+# Expenses can each carry their own currency, but summing mismatched
+# currencies together would be financially meaningless — dashboard totals
+# are computed only from expenses in this currency (see expenses/views.py).
+BASE_CURRENCY = os.environ.get("BASE_CURRENCY", "USD")
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 8}},
