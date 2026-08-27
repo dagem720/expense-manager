@@ -15,6 +15,14 @@ export class ApiError extends Error {
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+// A 401 from one of these means "wrong credentials" or "no refresh token
+// yet" — a normal business-logic error for a page the user isn't
+// authenticated on yet, not "your session expired mid-use". Trying the
+// silent-refresh-then-redirect dance here just hard-navigates back to the
+// very page the user is already on (wiping out the error before it can
+// render) instead of ever letting the caller show it.
+const AUTH_BOOTSTRAP_PATHS = new Set(["/auth/login", "/auth/refresh"]);
+
 function readCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
   const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
@@ -36,8 +44,12 @@ interface RequestOptions {
  * Every browser call to the Django API goes through here: it attaches an
  * X-Request-ID (correlated with backend logs for that same call), attaches
  * the CSRF header for any state-changing request, unwraps the
- * {success, data, error} envelope, and retries once through a silent
- * refresh on a 401 before giving up and sending the user to /login.
+ * {success, data, error} envelope, and — for an already-authenticated call
+ * that comes back 401 — retries once through a silent refresh before giving
+ * up and sending the user to /login. AUTH_BOOTSTRAP_PATHS (login, refresh
+ * itself) skip that dance entirely: a 401 there is a normal "wrong
+ * credentials" business error, not a session that needs refreshing, and
+ * should just surface to the caller as an ApiError.
  */
 export async function apiFetch<T>(path: string, options: RequestOptions = {}, _retried = false): Promise<T> {
   const method = options.method ?? "GET";
@@ -71,7 +83,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}, _r
   const payload = await response.json();
 
   if (!payload.success) {
-    if (response.status === 401 && !_retried && path !== "/auth/refresh") {
+    if (response.status === 401 && !_retried && !AUTH_BOOTSTRAP_PATHS.has(path)) {
       const refreshed = await fetch("/api/auth/refresh", { method: "POST", credentials: "include" });
       if (refreshed.ok) {
         return apiFetch<T>(path, options, true);
