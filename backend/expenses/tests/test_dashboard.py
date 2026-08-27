@@ -231,22 +231,27 @@ def test_dashboard_trend_granularity_daily_and_weekly(auth_client, food_category
 
     daily = client.get("/api/dashboard", {"granularity": "daily"}).json()["data"]["trend"]
     assert daily["granularity"] == "daily"
-    # zero-filled: all 30 days in the window appear, not just the 2 with data
-    assert len(daily["points"]) == 30
+    # sparse: only the 2 days that actually have an expense appear — no
+    # padding for the 28 days in the window with nothing on them
+    assert len(daily["points"]) == 2
     points_by_day = {p["period"]: p for p in daily["points"]}
     assert Decimal(points_by_day["2026-08-27"]["total"]) == Decimal("15.00")
     assert points_by_day["2026-08-27"]["period_end"] == "2026-08-27"
-    # a day with no expenses still gets a $0 bucket instead of being absent
-    assert Decimal(points_by_day["2026-08-26"]["total"]) == Decimal("0")
+    assert Decimal(points_by_day["2026-08-20"]["total"]) == Decimal("20.00")
 
+    # weekly = this month (August), broken into weeks — zero-filled, so a
+    # week with nothing in it still gets a bucket
     weekly = client.get("/api/dashboard", {"granularity": "weekly"}).json()["data"]["trend"]
     assert weekly["granularity"] == "weekly"
-    assert len(weekly["points"]) >= 1
-    week_point = weekly["points"][-1]
+    points_by_week = {p["period"]: p for p in weekly["points"]}
+    # Aug 20 (Thu) falls in the Mon-Aug-17 week; Aug 27 (Thu) falls in the
+    # separate Mon-Aug-24 week — each keeps its own total, and the week in
+    # between (Aug 10) is present at $0 rather than missing.
+    assert Decimal(points_by_week["2026-08-17"]["total"]) == Decimal("20.00")
+    assert Decimal(points_by_week["2026-08-24"]["total"]) == Decimal("15.00")
+    assert Decimal(points_by_week["2026-08-10"]["total"]) == Decimal("0")
     # a week bucket always spans exactly 6 days from its start
-    from datetime import date as _date
-
-    assert (_date.fromisoformat(week_point["period_end"]) - _date.fromisoformat(week_point["period"])).days == 6
+    assert points_by_week["2026-08-17"]["period_end"] == "2026-08-23"
 
 
 def test_dashboard_trend_window_follows_explicit_date_filter(auth_client, food_category):

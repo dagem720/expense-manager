@@ -65,8 +65,13 @@ class ExpenseViewSet(UserScopedModelViewSet):
 _TRUNC_FOR_GRANULARITY = {"daily": TruncDay, "weekly": TruncWeek, "monthly": TruncMonth}
 _DEFAULT_WINDOW_START = {
     "daily": lambda today: today - timedelta(days=29),  # last 30 days
-    "weekly": lambda today: today - timedelta(weeks=12),  # last ~12 weeks
+    "weekly": lambda today: today.replace(day=1),  # this month, broken into weeks
     "monthly": lambda today: _months_ago(today, 5),  # last 6 months
+}
+_DEFAULT_WINDOW_END = {
+    "daily": lambda today: today,
+    "weekly": lambda today: _month_end(today),  # the whole month, not cut off at today
+    "monthly": lambda today: today,
 }
 
 
@@ -206,23 +211,27 @@ class DashboardView(EnvelopeMixin, APIView):
 
         granularity = filters["granularity"]
         trend_start = filters.get("date_from") or _DEFAULT_WINDOW_START[granularity](today)
-        trend_end = filters.get("date_to") or today
+        trend_end = filters.get("date_to") or _DEFAULT_WINDOW_END[granularity](today)
         trunc = _TRUNC_FOR_GRANULARITY[granularity]
-        totals_by_period = {
-            row["period"]: row["total"]
-            for row in money_qs.filter(date__gte=trend_start, date__lte=trend_end)
+        trend_rows = (
+            money_qs.filter(date__gte=trend_start, date__lte=trend_end)
             .annotate(period=trunc("date"))
             .values("period")
             .annotate(total=Sum("amount"))
-        }
-        # Zero-filled: every day/week/month in the window gets a bar, not
-        # just the ones with an expense — a client reading the chart
-        # shouldn't have to guess whether a missing bar means "$0" or
-        # "no data returned".
-        trend = [
-            {"period": period, "total": totals_by_period.get(period, 0)}
-            for period in _generate_periods(trend_start, trend_end, granularity)
-        ]
+        )
+        if granularity == "daily":
+            # Sparse on purpose: a day with no expense just isn't a bar,
+            # rather than padding a 30-bar chart mostly full of zeros.
+            trend = [{"period": row["period"], "total": row["total"]} for row in trend_rows.order_by("period")]
+        else:
+            # Zero-filled: "this month, broken into weeks" or "the last 6
+            # months" should read as a complete, gapless timeline — every
+            # week/month in the window gets a bucket even at $0.
+            totals_by_period = {row["period"]: row["total"] for row in trend_rows}
+            trend = [
+                {"period": period, "total": totals_by_period.get(period, 0)}
+                for period in _generate_periods(trend_start, trend_end, granularity)
+            ]
 
         return Response(
             {
@@ -257,6 +266,10 @@ def _months_ago(today: date, n: int) -> date:
     return date(year, month, 1)
 
 
+def _month_end(d: date) -> date:
+    return d.replace(day=calendar.monthrange(d.year, d.month)[1])
+
+
 def _next_month(d: date) -> date:
     return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
 
@@ -264,17 +277,19 @@ def _next_month(d: date) -> date:
 def _generate_periods(start: date, end: date, granularity: str) -> list[date]:
     """Every bucket start in [start, end], aligned the same way the
     corresponding Trunc*("date") would group them — so a zero-fill lines up
-    exactly with whatever the aggregate query actually returned."""
-    if granularity == "daily":
-        periods, cursor, step = [], start, timedelta(days=1)
-    elif granularity == "weekly":
-        periods, cursor, step = [], start - timedelta(days=start.weekday()), timedelta(days=7)
+    exactly with whatever the aggregate query actually returned. Only used
+    for weekly/monthly — daily stays sparse (no zero-fill)."""
+    periods = []
+    if granularity == "weekly":
+        cursor = start - timedelta(days=start.weekday())
+        while cursor <= end:
+            periods.append(cursor)
+            cursor += timedelta(days=7)
     else:
-        periods, cursor, step = [], start.replace(day=1), None
-
-    while cursor <= end:
-        periods.append(cursor)
-        cursor = _next_month(cursor) if granularity == "monthly" else cursor + step
+        cursor = start.replace(day=1)
+        while cursor <= end:
+            periods.append(cursor)
+            cursor = _next_month(cursor)
     return periods
 
 
@@ -283,5 +298,4 @@ def _period_end(period_start: date, granularity: str) -> date:
         return period_start
     if granularity == "weekly":
         return period_start + timedelta(days=6)
-    last_day = calendar.monthrange(period_start.year, period_start.month)[1]
-    return period_start.replace(day=last_day)
+    return _month_end(period_start)
