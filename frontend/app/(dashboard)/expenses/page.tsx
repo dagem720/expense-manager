@@ -8,6 +8,7 @@ import { ExpenseForm } from "@/components/ExpenseForm";
 import { ExpenseTable } from "@/components/ExpenseTable";
 import { Modal } from "@/components/Modal";
 import { api, ApiError } from "@/lib/api";
+import { formatCurrency } from "@/lib/format";
 import type { ExpenseInput } from "@/lib/schemas";
 import type { Category, Expense, PaginatedResult } from "@/lib/types";
 
@@ -27,6 +28,9 @@ export default function ExpensesPage() {
   const [ordering, setOrdering] = useState("-date");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [editing, setEditing] = useState<EditingState>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -72,10 +76,19 @@ export default function ExpensesPage() {
     loadExpenses();
   };
 
-  const handleDelete = async (expense: Expense) => {
-    if (!confirm(`Delete "${expense.description || expense.category_name}"?`)) return;
-    await api.delete(`/expenses/${expense.id}`);
-    loadExpenses();
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.delete(`/expenses/${deleteTarget.id}`);
+      setDeleteTarget(null);
+      loadExpenses();
+    } catch (err) {
+      setDeleteError(err instanceof ApiError ? err.message : "Could not delete this expense.");
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -191,7 +204,37 @@ export default function ExpensesPage() {
         </div>
       </div>
 
-      <ExpenseTable expenses={expenses} onEdit={(expense) => setEditing({ mode: "edit", expense })} onDelete={handleDelete} />
+      <ExpenseTable
+        expenses={expenses}
+        onEdit={(expense) => setEditing({ mode: "edit", expense })}
+        onDelete={(expense) => {
+          setDeleteError(null);
+          setDeleteTarget(expense);
+        }}
+      />
+
+      {deleteTarget && (
+        <Modal title="Delete expense" onClose={() => (deleting ? undefined : setDeleteTarget(null))}>
+          <div className="flex flex-col gap-4">
+            <ErrorBanner message={deleteError} />
+            <p className="text-sm text-slate-600">
+              Delete{" "}
+              <span className="font-medium text-slate-900">
+                {deleteTarget.description || deleteTarget.category_name}
+              </span>{" "}
+              ({formatCurrency(deleteTarget.amount)})? This can&rsquo;t be undone.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={confirmDelete} disabled={deleting}>
+                {deleting ? "Deleting…" : "Delete"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       <div className="flex items-center justify-between text-sm text-slate-500">
         <span>
