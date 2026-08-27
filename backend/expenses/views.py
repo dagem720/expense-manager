@@ -65,13 +65,8 @@ class ExpenseViewSet(UserScopedModelViewSet):
 _TRUNC_FOR_GRANULARITY = {"daily": TruncDay, "weekly": TruncWeek, "monthly": TruncMonth}
 _DEFAULT_WINDOW_START = {
     "daily": lambda today: today - timedelta(days=29),  # last 30 days
-    "weekly": lambda today: today.replace(day=1),  # this month, broken into weeks
+    "weekly": lambda today: today - timedelta(days=today.weekday() + 77),  # last 12 weeks (7-day buckets), week-aligned
     "monthly": lambda today: _months_ago(today, 5),  # last 6 months
-}
-_DEFAULT_WINDOW_END = {
-    "daily": lambda today: today,
-    "weekly": lambda today: _month_end(today),  # the whole month, not cut off at today
-    "monthly": lambda today: today,
 }
 
 
@@ -211,7 +206,7 @@ class DashboardView(EnvelopeMixin, APIView):
 
         granularity = filters["granularity"]
         trend_start = filters.get("date_from") or _DEFAULT_WINDOW_START[granularity](today)
-        trend_end = filters.get("date_to") or _DEFAULT_WINDOW_END[granularity](today)
+        trend_end = filters.get("date_to") or today
         trunc = _TRUNC_FOR_GRANULARITY[granularity]
         trend_rows = (
             money_qs.filter(date__gte=trend_start, date__lte=trend_end)

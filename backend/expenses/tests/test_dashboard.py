@@ -239,10 +239,13 @@ def test_dashboard_trend_granularity_daily_and_weekly(auth_client, food_category
     assert points_by_day["2026-08-27"]["period_end"] == "2026-08-27"
     assert Decimal(points_by_day["2026-08-20"]["total"]) == Decimal("20.00")
 
-    # weekly = this month (August), broken into weeks — zero-filled, so a
+    # weekly = a rolling 12-week window of 7-day buckets — zero-filled, so a
     # week with nothing in it still gets a bucket
     weekly = client.get("/api/dashboard", {"granularity": "weekly"}).json()["data"]["trend"]
     assert weekly["granularity"] == "weekly"
+    # today (Aug 27) is a Thursday, so the window is 11 full prior weeks
+    # plus this partial one = exactly 12 buckets
+    assert len(weekly["points"]) == 12
     points_by_week = {p["period"]: p for p in weekly["points"]}
     # Aug 20 (Thu) falls in the Mon-Aug-17 week; Aug 27 (Thu) falls in the
     # separate Mon-Aug-24 week — each keeps its own total, and the week in
