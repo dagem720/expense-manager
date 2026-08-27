@@ -74,7 +74,17 @@ class ResendOTPSerializer(serializers.Serializer):
 
 
 class ForgotPasswordSerializer(serializers.Serializer):
+    """Deliberately reveals whether the email has an account (a product
+    choice made in favor of clearer UX over anti-enumeration hardening —
+    see accounts/views.py:ForgotPasswordView for the tradeoff)."""
+
     email = serializers.EmailField(required=True)
+
+    def validate_email(self, value):
+        value = value.strip().lower()
+        if not User.objects.filter(email=value, is_active=True).exists():
+            raise serializers.ValidationError("No account found with that email.")
+        return value
 
 
 class VerifyResetCodeSerializer(serializers.Serializer):

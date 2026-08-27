@@ -270,10 +270,24 @@ def test_forgot_password_then_reset_then_login():
     assert new_login.status_code == 200
 
 
-def test_forgot_password_for_unknown_email_is_generic_and_silent():
+def test_forgot_password_for_unknown_email_reports_not_found():
+    # Deliberate product choice (see ForgotPasswordView docstring): this app
+    # tells the caller the email has no account, trading anti-enumeration
+    # hardening for clearer "why didn't I get an email" UX.
     client = APIClient()
     response = client.post("/api/auth/forgot-password", {"email": "ghost2@example.com"}, format="json")
-    assert response.status_code == 200
+    assert response.status_code == 400
+    assert "email" in response.data["error"]["details"]
+    assert len(mail.outbox) == 0
+
+
+def test_forgot_password_for_unverified_account_reports_not_found():
+    client = APIClient()
+    client.post("/api/auth/register", {"email": "unverified-forgot@example.com", "password": STRONG_PASSWORD}, format="json")
+    mail.outbox.clear()
+
+    response = client.post("/api/auth/forgot-password", {"email": "unverified-forgot@example.com"}, format="json")
+    assert response.status_code == 400
     assert len(mail.outbox) == 0
 
 

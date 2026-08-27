@@ -128,6 +128,15 @@ class LoginView(EnvelopeMixin, APIView):
 
 
 class ForgotPasswordView(EnvelopeMixin, APIView):
+    """
+    Chosen deliberately over the standard "same response either way"
+    anti-enumeration pattern: this app tells the caller outright when the
+    email has no account (ForgotPasswordSerializer.validate_email), trading
+    away that hardening for a clearer "why didn't I get an email" UX. If
+    this were ever internet-facing at scale, the silent-generic-response
+    version would be the safer default.
+    """
+
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "password_reset"
@@ -136,12 +145,10 @@ class ForgotPasswordView(EnvelopeMixin, APIView):
         serializer = ForgotPasswordSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        user = User.objects.filter(email=serializer.validated_data["email"].strip().lower(), is_active=True).first()
-        if user is not None:
-            generate_otp(user, EmailOTP.PURPOSE_PASSWORD_RESET)
+        user = User.objects.get(email=serializer.validated_data["email"], is_active=True)
+        generate_otp(user, EmailOTP.PURPOSE_PASSWORD_RESET)
 
-        # Same response whether or not the account exists — no enumeration.
-        return Response({"detail": "If that email has an account, a reset code has been sent."})
+        return Response({"detail": "Reset code sent."})
 
 
 class VerifyResetCodeView(EnvelopeMixin, APIView):
