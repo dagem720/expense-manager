@@ -19,10 +19,15 @@ import type { CurrencySummary, DashboardStats, TrendGranularity, TrendPoint } fr
 
 const COLORS = ["#2563eb", "#0ea5e9", "#22c55e", "#f59e0b", "#ef4444", "#8b5cf6", "#14b8a6"];
 
-function formatPeriodLabel(period: string, granularity: TrendGranularity): string {
-  const d = new Date(`${period}T00:00:00`);
-  if (granularity === "monthly") return d.toLocaleDateString("en-US", { month: "short" });
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+function formatPeriodLabel(period: string, periodEnd: string, granularity: TrendGranularity): string {
+  const start = new Date(`${period}T00:00:00`);
+  if (granularity === "monthly") return start.toLocaleDateString("en-US", { month: "short" });
+  if (granularity === "daily") return start.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  // weekly: a 7-day (or shorter, for the 22-end bucket) range within one
+  // month — e.g. "Aug 22–31" — since a bucket never spans two months.
+  const end = new Date(`${periodEnd}T00:00:00`);
+  const startLabel = start.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return `${startLabel}–${end.getDate()}`;
 }
 
 interface CategoryBreakdownChartProps {
@@ -127,7 +132,7 @@ export function TrendChart({ points, granularity, currency, activeDateFrom, onSe
   }
 
   const chartData = points.map((p) => ({
-    label: formatPeriodLabel(p.period, granularity),
+    label: formatPeriodLabel(p.period, p.period_end, granularity),
     total: Number(p.total),
     period: p.period,
     period_end: p.period_end,
