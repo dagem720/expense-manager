@@ -10,20 +10,85 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { FormField } from "@/components/FormField";
 import { api, ApiError } from "@/lib/api";
 import { applyServerErrors } from "@/lib/applyServerErrors";
-import { resetPasswordSchema, type ResetPasswordInput } from "@/lib/schemas";
+import { otpSchema, setNewPasswordSchema, type OtpInput, type SetNewPasswordInput } from "@/lib/schemas";
 
 export default function ResetPasswordPage() {
   return (
     <Suspense>
-      <ResetPasswordForm />
+      <ResetPasswordFlow />
     </Suspense>
   );
 }
 
-function ResetPasswordForm() {
-  const router = useRouter();
+function ResetPasswordFlow() {
   const searchParams = useSearchParams();
-  const email = searchParams.get("email") || "";
+  const [confirmed, setConfirmed] = useState<{ email: string; code: string } | null>(null);
+
+  if (confirmed) {
+    return <SetNewPasswordForm email={confirmed.email} code={confirmed.code} onCodeInvalid={() => setConfirmed(null)} />;
+  }
+  return <ConfirmCodeForm initialEmail={searchParams.get("email") || ""} onConfirmed={setConfirmed} />;
+}
+
+function ConfirmCodeForm({
+  initialEmail,
+  onConfirmed,
+}: {
+  initialEmail: string;
+  onConfirmed: (value: { email: string; code: string }) => void;
+}) {
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    setError,
+    formState: { errors, isSubmitting },
+  } = useForm<OtpInput>({ resolver: zodResolver(otpSchema), defaultValues: { email: initialEmail } });
+
+  const onSubmit = async (values: OtpInput) => {
+    setFormError(null);
+    try {
+      await api.post("/auth/verify-reset-code", values);
+      onConfirmed(values);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        applyServerErrors<OtpInput>(err.details, setError);
+        setFormError(err.details ? null : err.message);
+      } else {
+        setFormError("Something went wrong. Please try again.");
+      }
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <h1 className="text-xl font-semibold text-slate-900">Reset password</h1>
+        <p className="text-sm text-slate-500">Enter the code we emailed you to continue.</p>
+      </div>
+      <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
+        <ErrorBanner message={formError} />
+        <FormField label="Email" id="email" type="email" autoComplete="email" error={errors.email?.message} {...register("email")} />
+        <FormField
+          label="Reset code"
+          id="code"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
+          error={errors.code?.message}
+          {...register("code")}
+        />
+        <Button type="submit" disabled={isSubmitting} className="mt-2">
+          {isSubmitting ? "Confirming…" : "Confirm code"}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+function SetNewPasswordForm({ email, code, onCodeInvalid }: { email: string; code: string; onCodeInvalid: () => void }) {
+  const router = useRouter();
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
@@ -32,21 +97,23 @@ function ResetPasswordForm() {
     handleSubmit,
     setError,
     formState: { errors, isSubmitting },
-  } = useForm<ResetPasswordInput>({ resolver: zodResolver(resetPasswordSchema), defaultValues: { email } });
+  } = useForm<SetNewPasswordInput>({ resolver: zodResolver(setNewPasswordSchema) });
 
-  const onSubmit = async (values: ResetPasswordInput) => {
+  const onSubmit = async (values: SetNewPasswordInput) => {
     setFormError(null);
     try {
-      await api.post("/auth/reset-password", {
-        email: values.email,
-        code: values.code,
-        new_password: values.new_password,
-      });
+      await api.post("/auth/reset-password", { email, code, new_password: values.new_password });
       setSuccess(true);
       setTimeout(() => router.push("/login"), 1500);
     } catch (err) {
       if (err instanceof ApiError) {
-        applyServerErrors<ResetPasswordInput>(err.details, setError);
+        if (err.code === "validation_error" && err.details && "code" in err.details) {
+          // the code expired or was otherwise invalidated between the
+          // confirm step and now — send them back to re-confirm it
+          onCodeInvalid();
+          return;
+        }
+        applyServerErrors<SetNewPasswordInput>(err.details, setError);
         setFormError(err.details ? null : err.message);
       } else {
         setFormError("Something went wrong. Please try again.");
@@ -65,21 +132,13 @@ function ResetPasswordForm() {
   return (
     <div className="flex flex-col gap-6">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">Reset password</h1>
-        <p className="text-sm text-slate-500">Enter the code we emailed you and choose a new password.</p>
+        <h1 className="text-xl font-semibold text-slate-900">Set a new password</h1>
+        <p className="text-sm text-slate-500">
+          Code confirmed for <span className="font-medium text-slate-700">{email}</span>.
+        </p>
       </div>
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
         <ErrorBanner message={formError} />
-        <FormField label="Email" id="email" type="email" autoComplete="email" error={errors.email?.message} {...register("email")} />
-        <FormField
-          label="Reset code"
-          id="code"
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength={6}
-          error={errors.code?.message}
-          {...register("code")}
-        />
         <FormField
           label="New password"
           id="new_password"

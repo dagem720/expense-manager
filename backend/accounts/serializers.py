@@ -77,6 +77,21 @@ class ForgotPasswordSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
 
 
+class VerifyResetCodeSerializer(serializers.Serializer):
+    """A non-consuming pre-check: confirms the code is valid so the frontend
+    can move on to the new-password step, without burning the code the way
+    ResetPasswordSerializer's real verify_otp call does."""
+
+    email = serializers.EmailField(required=True)
+    code = serializers.CharField(required=True, min_length=6, max_length=6)
+
+    def validate(self, attrs):
+        user = User.objects.filter(email=attrs["email"].strip().lower(), is_active=True).first()
+        if user is None or not verify_otp(user, EmailOTP.PURPOSE_PASSWORD_RESET, attrs["code"], consume=False):
+            raise serializers.ValidationError({"code": ["Invalid or expired code."]})
+        return attrs
+
+
 class ResetPasswordSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
     code = serializers.CharField(required=True, min_length=6, max_length=6)

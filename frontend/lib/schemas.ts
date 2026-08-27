@@ -36,10 +36,10 @@ export const forgotPasswordSchema = z.object({
 });
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 
-export const resetPasswordSchema = z
+// Reset-password is two steps: confirm the emailed code first (otpSchema
+// covers that step), then set a new password once the code's confirmed.
+export const setNewPasswordSchema = z
   .object({
-    email: z.string().min(1, "Email is required").email("Enter a valid email address"),
-    code: z.string().length(6, "Enter the 6-digit code"),
     new_password: strongPassword,
     confirm_password: z.string().min(1, "Please confirm your new password"),
   })
@@ -47,7 +47,7 @@ export const resetPasswordSchema = z
     message: "Passwords do not match",
     path: ["confirm_password"],
   });
-export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export type SetNewPasswordInput = z.infer<typeof setNewPasswordSchema>;
 
 export const changePasswordSchema = z
   .object({

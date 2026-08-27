@@ -302,3 +302,37 @@ def test_reset_password_rejects_weak_password():
         format="json",
     )
     assert response.status_code == 400
+
+
+def test_verify_reset_code_confirms_without_consuming_it():
+    User.objects.create_user(email="precheck@example.com", password="old-strong-pass-1")
+    client = APIClient()
+    client.post("/api/auth/forgot-password", {"email": "precheck@example.com"}, format="json")
+    code = _latest_code_for("precheck@example.com")
+
+    precheck_response = client.post(
+        "/api/auth/verify-reset-code", {"email": "precheck@example.com", "code": code}, format="json"
+    )
+    assert precheck_response.status_code == 200
+
+    # the same code must still work for the real reset afterward — proving
+    # the pre-check didn't burn it
+    reset_response = client.post(
+        "/api/auth/reset-password",
+        {"email": "precheck@example.com", "code": code, "new_password": STRONG_PASSWORD},
+        format="json",
+    )
+    assert reset_response.status_code == 200
+
+
+def test_verify_reset_code_rejects_wrong_code():
+    User.objects.create_user(email="precheckwrong@example.com", password="old-strong-pass-1")
+    client = APIClient()
+    client.post("/api/auth/forgot-password", {"email": "precheckwrong@example.com"}, format="json")
+
+    response = client.post(
+        "/api/auth/verify-reset-code",
+        {"email": "precheckwrong@example.com", "code": "000000"},
+        format="json",
+    )
+    assert response.status_code == 400

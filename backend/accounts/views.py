@@ -27,6 +27,7 @@ from .serializers import (
     ResetPasswordSerializer,
     UserSerializer,
     VerifyEmailSerializer,
+    VerifyResetCodeSerializer,
 )
 
 User = get_user_model()
@@ -141,6 +142,21 @@ class ForgotPasswordView(EnvelopeMixin, APIView):
 
         # Same response whether or not the account exists — no enumeration.
         return Response({"detail": "If that email has an account, a reset code has been sent."})
+
+
+class VerifyResetCodeView(EnvelopeMixin, APIView):
+    """Lets the frontend confirm the reset code before asking for a new
+    password, without spending the code — ResetPasswordView still does the
+    real (consuming) check when the form is actually submitted."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset"
+
+    def post(self, request):
+        serializer = VerifyResetCodeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response({"detail": "Code confirmed."})
 
 
 class ResetPasswordView(EnvelopeMixin, APIView):
