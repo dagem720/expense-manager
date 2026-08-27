@@ -2,8 +2,8 @@ import calendar
 from datetime import date, timedelta
 
 from django.conf import settings
-from django.db.models import Q, Sum, Count
-from django.db.models.functions import TruncDay, TruncMonth, TruncWeek
+from django.db.models import Case, IntegerField, Q, Sum, Count, Value, When
+from django.db.models.functions import TruncDay, TruncMonth
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import mixins, viewsets
@@ -62,12 +62,22 @@ class ExpenseViewSet(UserScopedModelViewSet):
         return Response({"deleted_count": deleted_count})
 
 
-_TRUNC_FOR_GRANULARITY = {"daily": TruncDay, "weekly": TruncWeek, "monthly": TruncMonth}
 _DEFAULT_WINDOW_START = {
     "daily": lambda today: today - timedelta(days=29),  # last 30 days
-    "weekly": lambda today: today - timedelta(days=today.weekday() + 77),  # last 12 weeks (7-day buckets), week-aligned
+    "weekly": lambda today: _months_ago(today, 2),  # last 3 months, each split into 4 buckets below
     "monthly": lambda today: _months_ago(today, 5),  # last 6 months
 }
+# "Weekly" isn't an ISO Monday-Sunday week (which can straddle two months and
+# produce an uneven number of bars per month) — it's each calendar month
+# split into 4 fixed buckets: days 1-7, 8-14, 15-21, and 22-through-end.
+_MONTH_QUARTER_DAYS = (1, 8, 15, 22)
+_QUARTER_INDEX_CASE = Case(
+    When(date__day__lte=7, then=Value(1)),
+    When(date__day__lte=14, then=Value(2)),
+    When(date__day__lte=21, then=Value(3)),
+    default=Value(4),
+    output_field=IntegerField(),
+)
 
 
 def _group_by_currency(qs):
@@ -206,26 +216,56 @@ class DashboardView(EnvelopeMixin, APIView):
 
         granularity = filters["granularity"]
         trend_start = filters.get("date_from") or _DEFAULT_WINDOW_START[granularity](today)
-        trend_end = filters.get("date_to") or today
-        trunc = _TRUNC_FOR_GRANULARITY[granularity]
-        trend_rows = (
-            money_qs.filter(date__gte=trend_start, date__lte=trend_end)
-            .annotate(period=trunc("date"))
-            .values("period")
-            .annotate(total=Sum("amount"))
-        )
+        # Weekly defaults to the *whole* current month (not cut off at
+        # today) so its final 4 buckets are always complete — otherwise
+        # "last 3 months" would be short a bucket or two early in a month.
+        default_end = _month_end(today) if granularity == "weekly" else today
+        trend_end = filters.get("date_to") or default_end
+
         if granularity == "daily":
             # Sparse on purpose: a day with no expense just isn't a bar,
             # rather than padding a 30-bar chart mostly full of zeros.
-            trend = [{"period": row["period"], "total": row["total"]} for row in trend_rows.order_by("period")]
+            trend = [
+                {"period": row["period"], "total": row["total"]}
+                for row in money_qs.filter(date__gte=trend_start, date__lte=trend_end)
+                .annotate(period=TruncDay("date"))
+                .values("period")
+                .annotate(total=Sum("amount"))
+                .order_by("period")
+            ]
+        elif granularity == "weekly":
+            # Each calendar month split into 4 fixed buckets (days 1-7,
+            # 8-14, 15-21, 22-end) rather than ISO Monday-Sunday weeks,
+            # which straddle month boundaries and produce an uneven bar
+            # count per month. Grouped in the DB by (month, quarter-index),
+            # then zero-filled in Python to a bucket start date.
+            totals_by_bucket = {}
+            for row in (
+                money_qs.filter(date__gte=trend_start, date__lte=trend_end)
+                .annotate(month=TruncMonth("date"), quarter=_QUARTER_INDEX_CASE)
+                .values("month", "quarter")
+                .annotate(total=Sum("amount"))
+            ):
+                bucket_start = row["month"].replace(day=_MONTH_QUARTER_DAYS[row["quarter"] - 1])
+                totals_by_bucket[bucket_start] = row["total"]
+            trend = [
+                {"period": period, "total": totals_by_bucket.get(period, 0)}
+                for period in _generate_month_quarters(trend_start, trend_end)
+            ]
         else:
-            # Zero-filled: "this month, broken into weeks" or "the last 6
-            # months" should read as a complete, gapless timeline — every
-            # week/month in the window gets a bucket even at $0.
-            totals_by_period = {row["period"]: row["total"] for row in trend_rows}
+            # Zero-filled: "the last 6 months" should read as a complete,
+            # gapless timeline — every month in the window gets a bucket
+            # even at $0.
+            totals_by_period = {
+                row["period"]: row["total"]
+                for row in money_qs.filter(date__gte=trend_start, date__lte=trend_end)
+                .annotate(period=TruncMonth("date"))
+                .values("period")
+                .annotate(total=Sum("amount"))
+            }
             trend = [
                 {"period": period, "total": totals_by_period.get(period, 0)}
-                for period in _generate_periods(trend_start, trend_end, granularity)
+                for period in _generate_periods(trend_start, trend_end)
             ]
 
         return Response(
@@ -269,22 +309,30 @@ def _next_month(d: date) -> date:
     return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
-def _generate_periods(start: date, end: date, granularity: str) -> list[date]:
-    """Every bucket start in [start, end], aligned the same way the
-    corresponding Trunc*("date") would group them — so a zero-fill lines up
-    exactly with whatever the aggregate query actually returned. Only used
-    for weekly/monthly — daily stays sparse (no zero-fill)."""
+def _generate_periods(start: date, end: date) -> list[date]:
+    """Every month start in [start, end] — for the zero-filled monthly
+    trend. (Daily stays sparse; weekly has its own _generate_month_quarters,
+    since its buckets aren't plain calendar-month steps.)"""
     periods = []
-    if granularity == "weekly":
-        cursor = start - timedelta(days=start.weekday())
-        while cursor <= end:
-            periods.append(cursor)
-            cursor += timedelta(days=7)
-    else:
-        cursor = start.replace(day=1)
-        while cursor <= end:
-            periods.append(cursor)
-            cursor = _next_month(cursor)
+    cursor = start.replace(day=1)
+    while cursor <= end:
+        periods.append(cursor)
+        cursor = _next_month(cursor)
+    return periods
+
+
+def _generate_month_quarters(start: date, end: date) -> list[date]:
+    """Every (days 1-7 / 8-14 / 15-21 / 22-end) bucket start that overlaps
+    [start, end], aligned the same way _QUARTER_INDEX_CASE groups them in
+    the DB query — so a zero-fill lines up exactly with what it returned."""
+    periods = []
+    cursor = start.replace(day=1)
+    while cursor <= end:
+        for day in _MONTH_QUARTER_DAYS:
+            bucket_start = cursor.replace(day=day)
+            if _period_end(bucket_start, "weekly") >= start and bucket_start <= end:
+                periods.append(bucket_start)
+        cursor = _next_month(cursor)
     return periods
 
 
@@ -292,5 +340,5 @@ def _period_end(period_start: date, granularity: str) -> date:
     if granularity == "daily":
         return period_start
     if granularity == "weekly":
-        return period_start + timedelta(days=6)
+        return _month_end(period_start) if period_start.day == 22 else period_start + timedelta(days=6)
     return _month_end(period_start)

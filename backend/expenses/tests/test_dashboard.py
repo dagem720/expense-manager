@@ -239,22 +239,52 @@ def test_dashboard_trend_granularity_daily_and_weekly(auth_client, food_category
     assert points_by_day["2026-08-27"]["period_end"] == "2026-08-27"
     assert Decimal(points_by_day["2026-08-20"]["total"]) == Decimal("20.00")
 
-    # weekly = a rolling 12-week window of 7-day buckets — zero-filled, so a
-    # week with nothing in it still gets a bucket
+    # weekly = last 3 months, each split into 4 fixed buckets (days 1-7,
+    # 8-14, 15-21, 22-end) — zero-filled, so an empty bucket still appears
     weekly = client.get("/api/dashboard", {"granularity": "weekly"}).json()["data"]["trend"]
     assert weekly["granularity"] == "weekly"
-    # today (Aug 27) is a Thursday, so the window is 11 full prior weeks
-    # plus this partial one = exactly 12 buckets
-    assert len(weekly["points"]) == 12
+    assert len(weekly["points"]) == 12  # 3 months (Jun/Jul/Aug) x 4 buckets
     points_by_week = {p["period"]: p for p in weekly["points"]}
-    # Aug 20 (Thu) falls in the Mon-Aug-17 week; Aug 27 (Thu) falls in the
-    # separate Mon-Aug-24 week — each keeps its own total, and the week in
-    # between (Aug 10) is present at $0 rather than missing.
-    assert Decimal(points_by_week["2026-08-17"]["total"]) == Decimal("20.00")
-    assert Decimal(points_by_week["2026-08-24"]["total"]) == Decimal("15.00")
-    assert Decimal(points_by_week["2026-08-10"]["total"]) == Decimal("0")
-    # a week bucket always spans exactly 6 days from its start
-    assert points_by_week["2026-08-17"]["period_end"] == "2026-08-23"
+    # Aug 20 falls in the 15-21 bucket; Aug 27 falls in the 22-end bucket —
+    # each keeps its own total, and the 8-14 bucket in between is $0.
+    assert Decimal(points_by_week["2026-08-15"]["total"]) == Decimal("20.00")
+    assert Decimal(points_by_week["2026-08-22"]["total"]) == Decimal("15.00")
+    assert Decimal(points_by_week["2026-08-08"]["total"]) == Decimal("0")
+    assert points_by_week["2026-08-15"]["period_end"] == "2026-08-21"
+    # the 22-end bucket runs to the actual end of the month, not a fixed 6 days
+    assert points_by_week["2026-08-22"]["period_end"] == "2026-08-31"
+
+
+def test_dashboard_weekly_buckets_never_span_two_months(auth_client, food_category, monkeypatch):
+    client, user = auth_client()
+
+    today = date(2026, 8, 27)
+
+    class FrozenTimezone:
+        @staticmethod
+        def now():
+            from datetime import datetime, timezone as dt_timezone
+
+            return datetime(today.year, today.month, today.day, tzinfo=dt_timezone.utc)
+
+    import expenses.views as views_module
+
+    monkeypatch.setattr(views_module, "timezone", FrozenTimezone)
+    Expense.objects.create(user=user, category=food_category, amount="1.00", date=date(2026, 8, 1))
+
+    points = client.get("/api/dashboard", {"granularity": "weekly"}).json()["data"]["trend"]["points"]
+
+    assert len(points) == 12
+    for point in points:
+        start = date.fromisoformat(point["period"])
+        end = date.fromisoformat(point["period_end"])
+        assert (start.year, start.month) == (end.year, end.month), point
+    # exactly 4 buckets per month, one starting on each of the fixed days
+    months = {(date.fromisoformat(p["period"]).year, date.fromisoformat(p["period"]).month) for p in points}
+    assert len(months) == 3
+    for year, month in months:
+        starts = sorted(date.fromisoformat(p["period"]).day for p in points if date.fromisoformat(p["period"]).month == month)
+        assert starts == [1, 8, 15, 22]
 
 
 def test_dashboard_trend_window_follows_explicit_date_filter(auth_client, food_category):

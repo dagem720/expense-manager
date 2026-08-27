@@ -35,7 +35,7 @@ const GRANULARITIES: { value: TrendGranularity; label: string }[] = [
 
 const TREND_TITLE: Record<TrendGranularity, string> = {
   daily: "Last 30 days",
-  weekly: "Last 12 weeks",
+  weekly: "Last 3 months, by week",
   monthly: "Last 6 months",
 };
 
